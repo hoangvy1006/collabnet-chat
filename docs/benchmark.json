@@ -1,0 +1,58 @@
+[
+ {
+  "cc": "cubic",
+  "loss": 0.0,
+  "seconds": 0.39,
+  "mbps": 40.84,
+  "lost": 0
+ },
+ {
+  "cc": "bbr",
+  "loss": 0.0,
+  "seconds": 0.43,
+  "mbps": 37.46,
+  "lost": 0
+ },
+ {
+  "cc": "cubic",
+  "loss": 0.01,
+  "seconds": 3.06,
+  "mbps": 5.22,
+  "lost": 14
+ },
+ {
+  "cc": "bbr",
+  "loss": 0.01,
+  "seconds": 0.76,
+  "mbps": 20.97,
+  "lost": 18
+ },
+ {
+  "cc": "cubic",
+  "loss": 0.03,
+  "seconds": 6.58,
+  "mbps": 2.43,
+  "lost": 47
+ },
+ {
+  "cc": "bbr",
+  "loss": 0.03,
+  "seconds": 1.0,
+  "mbps": 16.04,
+  "lost": 50
+ },
+ {
+  "cc": "cubic",
+  "loss": 0.05,
+  "seconds": 10.63,
+  "mbps": 1.51,
+  "lost": 88
+ },
+ {
+  "cc": "bbr",
+  "loss": 0.05,
+  "seconds": 1.2,
+  "mbps": 13.36,
+  "lost": 90
+ }
+]
