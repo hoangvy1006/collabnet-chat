@@ -10,6 +10,8 @@ import tempfile
 import time
 import unittest
 
+from cryptography.exceptions import InvalidTag
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import crypto
 from common.packet import decode_frames, enc_ack, enc_close, enc_max_stream_data, enc_ping, enc_stream
@@ -54,9 +56,9 @@ class UnitTests(unittest.TestCase):
         c = crypto.PacketCipher(k1[0])
         ct = c.seal(7, b"hdr", b"secret")
         self.assertEqual(c.open(7, b"hdr", ct), b"secret")
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidTag):
             c.open(8, b"hdr", ct)           # sai số thứ tự gói -> sai nonce
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidTag):
             c.open(7, b"HDR", ct)           # phát hiện header bị sửa
         stored = crypto.hash_password("pw", iterations=1000)
         self.assertTrue(crypto.verify_password("pw", stored))
@@ -151,6 +153,16 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             del loop.call_at
         print(f"\n  bbr coarse timer 500KB: {dt:.2f}s", s)
         self.assertLess(dt, 12.0)        # lỗi cũ: ~28 s, đã sửa: ~3 s
+
+    async def test_reordering_is_not_loss(self):
+        # Link không mất gói nhưng có jitter nên gói đến sai thứ tự. Lúc đầu ngưỡng 3 gói báo mất nhầm; transport
+        # phải nhận ra (ACK của gói "đã mất" vẫn về), tự nới ngưỡng và không gửi lại hàng loạt.
+        size = 1_000_000
+        dt, s = await self._bulk("bbr", 0.0, 0.01, size, 0.004)
+        print(f"\n  bbr reordering only: {dt:.2f}s", s)
+        self.assertGreater(s["spurious_losses"], 0)
+        self.assertGreater(s["reorder_threshold"], 3)
+        self.assertLess(s["retx_bytes"], size * 0.12)      # trước khi sửa: 18–27% bị gửi lại thừa; sau: 5–8%
 
     async def test_no_hol_blocking(self):
         """Tin nhắn nhỏ trên stream riêng phải tới nhanh trong khi file lớn đang chiếm hết đường truyền."""

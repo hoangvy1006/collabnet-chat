@@ -43,7 +43,7 @@ async def _recvfrom(loop, sock, n=2048):
         except (BlockingIOError, InterruptedError):
             pass
         fut = loop.create_future()
-        loop.add_reader(sock.fileno(), lambda: fut.done() or fut.set_result(None))
+        loop.add_reader(sock.fileno(), lambda fut=fut: fut.done() or fut.set_result(None))
         try:
             await fut
         finally:

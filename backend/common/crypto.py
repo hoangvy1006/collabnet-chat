@@ -20,7 +20,6 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .fsutil import atomic_write_text
 
-_RAW = dict(encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
 PBKDF2_ITERATIONS = 120_000
 
 
@@ -30,7 +29,7 @@ def new_ephemeral():
     # Khoá tạm chỉ dùng cho MỘT phiên bắt tay (forward secrecy): lộ khoá dài hạn sau này cũng không
     # giải mã ngược được lưu lượng cũ.
     priv = X25519PrivateKey.generate()
-    return priv, priv.public_key().public_bytes(**_RAW)
+    return priv, priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
 def transcript(client_pub: bytes, server_pub: bytes, client_cid: int, server_cid: int) -> bytes:
@@ -81,7 +80,7 @@ def load_or_create_identity(path: str) -> Ed25519PrivateKey:
     Ghi nguyên tử: tắt server giữa lúc ghi cũng không để lại file khoá dở (client sẽ phải xoá pin cũ).
     """
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(fh.read().strip()))
     key = Ed25519PrivateKey.generate()
     raw = key.private_bytes(encoding=serialization.Encoding.Raw, format=serialization.PrivateFormat.Raw,
@@ -92,7 +91,7 @@ def load_or_create_identity(path: str) -> Ed25519PrivateKey:
 
 def public_bytes(identity: Ed25519PrivateKey) -> bytes:
     # Khoá công khai dạng raw 32 byte: đây là giá trị client ghim (TOFU) và hiển thị thành fingerprint.
-    return identity.public_key().public_bytes(**_RAW)
+    return identity.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
 def sign(identity: Ed25519PrivateKey, data: bytes) -> bytes:

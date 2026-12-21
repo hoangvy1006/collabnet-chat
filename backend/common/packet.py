@@ -66,14 +66,15 @@ def enc_close(code: int, reason: str) -> bytes:
     return struct.pack("!BHH", FT_CLOSE, code, len(r)) + r
 
 
-def decode_frames(buf: bytes):
+def decode_frames(buf: bytes) -> list[tuple]:
     """Trả về danh sách tuple; ném ValueError nếu dữ liệu sai định dạng.
 
     ('S', sid, off, data, fin) | ('A', ranges, delay_us) | ('M', sid, max) | ('P',) | ('C', code, reason)
     """
     # Dữ liệu đến từ mạng nên không được tin: mọi độ dài/khoảng đều được kiểm tra, sai định dạng -> ValueError
     # (connection sẽ đóng với mã "malformed frame" thay vì đọc tràn buffer).
-    i, n, out = 0, len(buf), []
+    i, n = 0, len(buf)
+    out: list[tuple] = []
     try:
         while i < n:
             t = buf[i]
@@ -114,5 +115,5 @@ def decode_frames(buf: bytes):
             else:
                 raise ValueError(f"unknown frame type {t}")
     except struct.error as exc:
-        raise ValueError(str(exc))
+        raise ValueError(str(exc)) from exc
     return out

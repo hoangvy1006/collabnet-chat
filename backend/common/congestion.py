@@ -28,7 +28,11 @@ class RateSample:
 
 
 class CongestionControl:
-    """Giao diện chung: transport gọi on_sent/on_ack/on_congestion/on_persistent_congestion và pacing_rate."""
+    """Giao diện chung: transport gọi on_sent/on_ack/on_congestion/on_persistent_congestion và pacing_rate.
+
+    `on_congestion` trả về True nếu nó đã phản ứng (giảm tốc độ). Nếu mọi gói mất của đợt đó hoá ra chỉ đến
+    sai thứ tự, transport gọi `undo_congestion` để trả lại trạng thái trước phản ứng.
+    """
     name = "base"
 
     def __init__(self):
@@ -37,7 +41,8 @@ class CongestionControl:
 
     def on_sent(self, now, size, inflight): ...
     def on_ack(self, now, size, sent_time, rtt, sample, inflight, srtt): ...
-    def on_congestion(self, now, sent_time_of_lost): ...
+    def on_congestion(self, now, sent_time_of_lost) -> bool: return False
+    def undo_congestion(self): ...
     def on_persistent_congestion(self, now): ...
     def pacing_rate(self, srtt): return None
 
@@ -62,6 +67,7 @@ class Cubic(CongestionControl):
         self.w_est = 0.0
         self.recovery_start = -1.0
         self.state = "slow-start"
+        self._undo = None         # trạng thái ngay trước lần giảm cwnd gần nhất
 
     def on_ack(self, now, size, sent_time, rtt, sample, inflight, srtt):
         if sent_time <= self.recovery_start:       # vẫn trong giai đoạn phục hồi của lần mất gói trước
@@ -94,7 +100,8 @@ class Cubic(CongestionControl):
     def on_congestion(self, now, sent_time_of_lost):
         # Giảm cwnd nhân (x BETA) đúng một lần mỗi vòng RTT: nhiều gói mất cùng một đợt chỉ tính là một sự kiện.
         if sent_time_of_lost <= self.recovery_start:
-            return
+            return False
+        self._undo = (self.cwnd, self.ssthresh, self.w_max, self.k, self.epoch, self.w_est, self.state)
         self.recovery_start = now
         cw = self.cwnd / MSS
         self.w_max = cw * (1 + self.BETA) / 2 if cw < self.w_max else cw   # hội tụ nhanh (fast convergence)
@@ -102,8 +109,18 @@ class Cubic(CongestionControl):
         self.ssthresh = self.cwnd
         self.epoch = None
         self.state = "recovery"
+        return True
+
+    def undo_congestion(self):
+        # Lần giảm vừa rồi do mất gói giả: trả cwnd về như cũ, nhưng giữ recovery_start để các ACK của
+        # những gói gửi trong lúc phục hồi không bị tính tăng cwnd hai lần.
+        if self._undo is not None:
+            self.cwnd, self.ssthresh, self.w_max, self.k, self.epoch, self.w_est, self.state = self._undo
+            self.cwnd = max(self.cwnd, MIN_CWND)
+            self._undo = None
 
     def on_persistent_congestion(self, now):
+        self._undo = None
         self.ssthresh = max(self.cwnd * self.BETA, MIN_CWND)
         self.cwnd = float(MIN_CWND)
         self.epoch = None
@@ -135,7 +152,7 @@ class Bbr(CongestionControl):
         self.pacing_gain = self.cwnd_gain = self.HIGH_GAIN
         # Bộ lọc max theo cửa sổ: deque đơn điệu giảm (round, rate), đầu deque luôn là max của cửa sổ
         # nên mỗi ACK tốn O(1) khấu hao thay vì quét lại toàn bộ mẫu.
-        self.samples = deque()
+        self.samples: deque[tuple[int, float]] = deque()
         self.btl_bw = 0.0
         self.min_rtt = float("inf")
         self.min_rtt_stamp = None
@@ -145,6 +162,7 @@ class Bbr(CongestionControl):
         self.full_bw, self.full_cnt, self.full_pipe = 0.0, 0, False
         self.cycle_idx, self.cycle_stamp = 0, 0.0
         self.probe_rtt_done = None
+        self.loss_exit = False    # đã thoát STARTUP vì mất gói (có thể hoàn tác nếu đó là mất gói giả)
 
     def bdp(self):
         # Bandwidth-Delay Product = BtlBw x RTprop: lượng byte tối ưu để "lấp đầy ống" mà không gây hàng đợi.
@@ -185,7 +203,7 @@ class Bbr(CongestionControl):
             else:
                 self.full_cnt += 1
                 if self.full_cnt >= 3:
-                    self.full_pipe = True
+                    self.full_pipe, self.loss_exit = True, False
                     self.state, self.pacing_gain = "DRAIN", 1 / self.HIGH_GAIN
         if self.state == "DRAIN" and inflight <= self.bdp():
             self._enter_probe_bw(now)
@@ -219,10 +237,19 @@ class Bbr(CongestionControl):
         # BBRv1 bỏ qua mất gói ở trạng thái ổn định. Trong STARTUP, gain 2.885 lần
         # vượt quá đường truyền mất 1-5%, nên thoát STARTUP ngay vòng mất gói đầu tiên.
         if self.state == "STARTUP":
-            self.full_pipe = True
+            self.full_pipe = self.loss_exit = True
             self.state, self.pacing_gain = "DRAIN", 1 / self.HIGH_GAIN
+            return True
+        return False
+
+    def undo_congestion(self):
+        # Thoát STARTUP vì gói đến sai thứ tự chứ không phải mất thật: quay lại STARTUP để đo tiếp băng thông.
+        if self.loss_exit and self.full_cnt < 3:
+            self.loss_exit = self.full_pipe = False
+            self.state, self.pacing_gain, self.cwnd_gain = "STARTUP", self.HIGH_GAIN, self.HIGH_GAIN
 
     def on_persistent_congestion(self, now):
+        self.loss_exit = False
         self.cwnd = float(4 * MSS)
         if self.state == "STARTUP":
             self.full_pipe = True

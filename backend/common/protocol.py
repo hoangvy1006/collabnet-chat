@@ -30,9 +30,9 @@ trong cuộc trò chuyện). Khoá cuộc trò chuyện: "*" = chat chung, "#xxx
                        PEERS thêm "known": {user: lần cuối online} -> "Truy cập 5 phút trước"
 """
 import json
+import os
 import re
 import struct
-import os
 
 MAX_MSG = 1 << 20                 # kích thước tối đa của MỘT thông điệp JSON (chặn client gửi độ dài khổng lồ)
 MAX_TEXT = 8192
@@ -77,7 +77,7 @@ class MsgBuffer:
         try:
             obj = json.loads(raw.decode())
         except ValueError:
-            raise ProtocolError("invalid JSON")
+            raise ProtocolError("invalid JSON") from None
         if not isinstance(obj, dict) or not isinstance(obj.get("t"), str):
             raise ProtocolError("missing message type")
         return obj

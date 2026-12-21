@@ -8,7 +8,8 @@ Thiết kế (lấy cảm hứng từ QUIC / Valve GameNetworkingSocket):
   tin nhắn chat (không bị head-of-line blocking giữa các stream).
 * Mỗi gói mang **số thứ tự gói mới, tăng dần** (kể cả khi gửi lại). Frame ACK chứa
   các khoảng (SACK) -> chỉ các khoảng byte *còn thiếu* được gửi lại.
-* Phát hiện mất gói: ngưỡng số gói (3) + ngưỡng thời gian (9/8 RTT) + timer PTO.
+* Phát hiện mất gói: ngưỡng số gói (3) + ngưỡng thời gian (9/8 RTT) + timer PTO. Khi một gói đã bị coi là
+  mất lại được ACK (gói chỉ đến sai thứ tự), hai ngưỡng tự nới ra và lần giảm tốc độ do nó gây ra được hoàn tác.
 * Flow control: credit theo từng stream (MAX_STREAM_DATA) = cửa sổ nhận trượt.
 * Điều khiển tắc nghẽn: CUBIC / BBR thay được + pacing.
 * Bảo mật: bắt tay X25519 ký bằng khoá Ed25519 của bên nhận, AES-256-GCM từng gói.
@@ -23,11 +24,26 @@ import logging
 import random
 import socket
 import struct
+from collections import OrderedDict
 
 from . import crypto
 from .congestion import RateSample, make_cc
-from .packet import (HDR, HDR_LEN, MAX_PAYLOAD, PT_DATA, PT_HANDSHAKE, PT_INITIAL, STREAM_OVERHEAD, TAG_LEN,
-                     decode_frames, enc_ack, enc_close, enc_max_stream_data, enc_ping, enc_stream)
+from .packet import (
+    HDR,
+    HDR_LEN,
+    MAX_PAYLOAD,
+    PT_DATA,
+    PT_HANDSHAKE,
+    PT_INITIAL,
+    STREAM_OVERHEAD,
+    TAG_LEN,
+    decode_frames,
+    enc_ack,
+    enc_close,
+    enc_max_stream_data,
+    enc_ping,
+    enc_stream,
+)
 from .rangeset import RangeSet
 
 log = logging.getLogger("collabnet.transport")
@@ -48,6 +64,10 @@ SEND_BUF_LOW = 64 * 1024
 MAX_RECV_STREAMS = 1024
 PKT_THRESHOLD = 3
 TIME_THRESHOLD = 9 / 8
+# Giới hạn trên khi tự nới ngưỡng phát hiện mất gói sau mỗi lần mất gói giả (gói đến sai thứ tự).
+MAX_PKT_THRESHOLD = 64
+MAX_TIME_THRESHOLD = 2.0
+LOST_MEMORY = 1024             # số gói đã tuyên bố mất được nhớ lại để nhận ra mất gói giả
 MAX_ACK_RANGES = 6
 MAX_TRACKED_RANGES = 64
 
@@ -66,7 +86,7 @@ class SendStream:
         self.base = 0                    # offset của data[0] (mọi byte trước đó đã được ACK)
         self.data = bytearray()          # byte chưa ACK + chưa gửi
         self.next = 0                    # offset tiếp theo chưa từng gửi
-        self.fin_offset = None
+        self.fin_offset: int | None = None
         self.fin_sent = self.fin_acked = False
         self.retx: list[tuple[int, int]] = []   # các khoảng byte bị coi là mất
         self.acked = RangeSet()
@@ -153,7 +173,7 @@ class RecvStream:
         self.sid = sid
         self.next = 0
         self.ooo: list[tuple[int, bytes]] = []
-        self.fin_offset = None
+        self.fin_offset: int | None = None
         self.fin_delivered = False
         self.consumed = 0
         self.adv_max = STREAM_WINDOW
@@ -187,6 +207,14 @@ class SentPacket:
     """Thông tin cần cho phát hiện mất gói và cho mẫu tốc độ giao hàng (delivery rate sample) của BBR."""
 
     __slots__ = ("pn", "time", "size", "frames", "delivered", "delivered_time", "first_sent", "app_limited")
+    pn: int
+    time: float
+    size: int
+    frames: list[tuple]
+    delivered: int
+    delivered_time: float
+    first_sent: float
+    app_limited: bool
 
 
 # ================================================================== kết nối
@@ -199,7 +227,7 @@ class Connection:
     API công khai cho tầng trên: open_stream, send, drain, send_done, consume, close, stats.
     """
 
-    def __init__(self, ep: "Endpoint", is_client: bool, peer_addr, cid: int, peer_cid: int,
+    def __init__(self, ep: Endpoint, is_client: bool, peer_addr, cid: int, peer_cid: int,
                  send_key: bytes, recv_key: bytes, cc: str = "cubic"):
         self.ep, self.loop, self.is_client = ep, ep.loop, is_client
         self.peer_addr, self.cid, self.peer_cid = peer_addr, cid, peer_cid
@@ -212,12 +240,21 @@ class Connection:
         self.sent: dict[int, SentPacket] = {}
         self.bytes_in_flight = 0
         self.largest_acked = -1
-        self.srtt = self.rttvar = None
+        self.srtt: float | None = None
+        self.rttvar: float | None = None
         self.min_rtt = float("inf")
         self.latest_rtt = INITIAL_RTT
         self.pto_count = 0
-        self.loss_time = None
+        self.loss_time: float | None = None
         self.last_ae_sent = now
+        # Ngưỡng phát hiện mất gói, tự nới khi phát hiện mất gói giả (kiểu RACK, RFC 8985 / RFC 9002 §6.1).
+        self.pkt_threshold, self.time_threshold = PKT_THRESHOLD, TIME_THRESHOLD
+        self.lost_memory: OrderedDict[int, SentPacket] = OrderedDict()
+        # Đợt tắc nghẽn gần nhất mà CC đã phản ứng: thời điểm + các gói mất thuộc đợt đó. Nếu tất cả hoá ra
+        # là mất gói giả thì hoàn tác phản ứng của CC.
+        self.cong_event_time: float | None = None
+        self.cong_event_lost: set[int] = set()
+        self.pending_key: tuple | None = None   # khoá trong Endpoint.pending (phía server, lúc đang bắt tay)
         self.delivered, self.delivered_time, self.first_sent_time = 0, now, now
         self.pacing_next = 0.0
         self._pace_wait = False
@@ -247,7 +284,7 @@ class Connection:
         self.on_stream_data = None   # (conn, sid, data, fin) -> None | False (=tự cấp credit thủ công)
         self.on_close = None         # (conn, lý do đóng)
         self.user = None             # chỗ trống để tầng ứng dụng gắn dữ liệu
-        self.n_sent = self.n_lost = self.bytes_retx = 0
+        self.n_sent = self.n_lost = self.bytes_retx = self.n_spurious = self.n_undo = 0
         self._update_timer()
 
     # ------------------------------------------------------------ API công khai
@@ -339,7 +376,8 @@ class Connection:
                 "srtt_ms": round((self.srtt or 0) * 1000, 2),
                 "min_rtt_ms": round(self.min_rtt * 1000, 2) if self.min_rtt != float("inf") else 0,
                 "cwnd": int(self.cc.cwnd), "in_flight": self.bytes_in_flight,
-                "sent_pkts": self.n_sent, "lost_pkts": self.n_lost, "retx_bytes": self.bytes_retx}
+                "sent_pkts": self.n_sent, "lost_pkts": self.n_lost, "retx_bytes": self.bytes_retx,
+                "spurious_losses": self.n_spurious, "reorder_threshold": self.pkt_threshold}
 
     # ------------------------------------------------------------ đường nhận
     def on_datagram(self, hdr: bytes, pn: int, ct: bytes, addr):
@@ -434,6 +472,8 @@ class Connection:
         # ACK do peer gửi nên phải kiểm tra: dải vượt quá số gói đã gửi là vô lý (peer lỗi hoặc độc hại).
         if ranges[0][1] >= self.next_pn:
             return                                # ACK cho thứ chưa từng gửi
+        if self.lost_memory:
+            self._detect_spurious(ranges)
         acked = self._packets_in_ranges(ranges)
         if not acked:
             return
@@ -450,6 +490,7 @@ class Connection:
             if self.srtt is None:
                 self.srtt, self.rttvar = adj, adj / 2
             else:
+                assert self.rttvar is not None
                 self.rttvar = 0.75 * self.rttvar + 0.25 * abs(self.srtt - adj)
                 self.srtt = 0.875 * self.srtt + 0.125 * adj
             rtt_for_cc = adj
@@ -538,12 +579,12 @@ class Connection:
         # hoặc đã quá 9/8 RTT kể từ lúc gửi (ngưỡng thời gian). Gói chưa đủ điều kiện đặt `loss_time` để hẹn kiểm tra lại.
         if self.largest_acked < 0:
             return
-        loss_delay = max(TIME_THRESHOLD * max(self.srtt or INITIAL_RTT, self.latest_rtt), GRANULARITY)
+        loss_delay = max(self.time_threshold * max(self.srtt or INITIAL_RTT, self.latest_rtt), GRANULARITY)
         lost, self.loss_time = [], None
         for pn, p in self.sent.items():
             if pn > self.largest_acked:
                 break
-            if pn <= self.largest_acked - PKT_THRESHOLD or now - p.time >= loss_delay:
+            if pn <= self.largest_acked - self.pkt_threshold or now - p.time >= loss_delay:
                 lost.append(p)
             else:
                 t = p.time + loss_delay
@@ -558,7 +599,41 @@ class Connection:
             self.bytes_in_flight -= p.size
             self.n_lost += 1
             self._requeue(p, count_retx=True)
-        self.cc.on_congestion(now, max(p.time for p in lost))
+            self.lost_memory[p.pn] = p
+        while len(self.lost_memory) > LOST_MEMORY:
+            self.lost_memory.popitem(last=False)
+        if self.cc.on_congestion(now, max(p.time for p in lost)):
+            self.cong_event_time, self.cong_event_lost = now, {p.pn for p in lost}
+        elif self.cong_event_time is not None:
+            # Gói gửi trước khi CC phản ứng thuộc cùng đợt; gói gửi sau đó là một đợt mới CC đã bỏ qua.
+            self.cong_event_lost.update(p.pn for p in lost if p.time <= self.cong_event_time)
+
+    def _detect_spurious(self, ranges):
+        """Gói đã bị tuyên bố mất nhưng nay được ACK: nó chỉ đến sai thứ tự (mất gói giả).
+
+        Nới ngưỡng gói theo đúng khoảng lệch quan sát được và nới ngưỡng thời gian, đánh dấu dữ liệu của gói
+        là đã nhận (khỏi gửi lại), rồi hoàn tác phản ứng của CC nếu cả đợt tắc nghẽn hoá ra là mất gói giả.
+        """
+        largest = max(self.largest_acked, ranges[0][1])
+        spurious = [pn for pn in self.lost_memory if any(s <= pn <= e for s, e in ranges)]
+        for pn in spurious:
+            p = self.lost_memory.pop(pn)
+            self.n_spurious += 1
+            self.pkt_threshold = min(max(self.pkt_threshold, largest - pn + 1), MAX_PKT_THRESHOLD)
+            self.time_threshold = min(self.time_threshold + 1 / 8, MAX_TIME_THRESHOLD)
+            for f in p.frames:
+                if f[0] == "S":
+                    ss = self.send_streams.get(f[1])
+                    if ss:
+                        ss.on_acked(f[2], f[3], f[4])
+                        if ss.complete():
+                            self._finish_send_stream(ss)
+            if self.cong_event_lost:
+                self.cong_event_lost.discard(pn)
+                if not self.cong_event_lost:
+                    self.cc.undo_congestion()
+                    self.n_undo += 1
+                    self.cong_event_time = None
 
     def _requeue(self, p: SentPacket, count_retx=False):
         for f in p.frames:
@@ -626,7 +701,9 @@ class Connection:
             ack_part = enc_ack(self._ack_ranges(), min(delay, 0xFFFFFFFF))
             budget -= len(ack_part)
         ack_due = self.ack_deadline is not None and now >= self.ack_deadline - 1e-6
-        parts, frames, ae = [], [], False
+        parts: list[bytes] = []
+        frames: list[tuple] = []
+        ae = False
         if allow_data:
             if self.ping_pending:
                 parts.append(enc_ping())
@@ -741,6 +818,7 @@ class Connection:
                 self._requeue(p)
             if self.pto_count == 3:
                 self.cc.on_persistent_congestion(now)
+                self.cong_event_time, self.cong_event_lost = None, set()   # tắc nghẽn thật: không hoàn tác
             if not self._has_stream_data():
                 self.ping_pending = True
             probes = 2
@@ -783,7 +861,7 @@ class Endpoint:
         self.conns: dict[int, Connection] = {}
         self.pending: dict[tuple, tuple] = {}       # phía nhận: (addr, client_cid) -> (conn, phản hồi đã lưu)
         self.on_accept = None
-        self._hs = None
+        self._hs: tuple | None = None
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
         for opt in (socket.SO_RCVBUF, socket.SO_SNDBUF):
@@ -856,7 +934,7 @@ class Endpoint:
 
     def _remove(self, conn: Connection):
         self.conns.pop(conn.cid, None)
-        key = getattr(conn, "_pending_key", None)
+        key = conn.pending_key
         if key:
             self.pending.pop(key, None)
 
@@ -913,7 +991,7 @@ class Endpoint:
         reply = (HDR.pack(PT_HANDSHAKE, ccid, 0) + struct.pack("!I", scid) + spub
                  + crypto.public_bytes(self.identity) + sig)
         conn = Connection(self, False, addr, scid, ccid, k_s2c, k_c2s, self.cc)
-        conn._pending_key = key
+        conn.pending_key = key
         self.conns[scid] = conn
         self.pending[key] = (conn, reply)
         self.send_datagram(reply, addr)
@@ -944,6 +1022,7 @@ class Endpoint:
             self._hs = None
 
     def _on_handshake(self, data: bytes, addr):
+        assert self._hs is not None                   # chỉ được gọi khi đang chờ ServerHello
         # Xác thực ServerHello: chữ ký Ed25519 trên transcript (gồm cả hai khoá tạm và hai connection id)
         # rồi mới gọi `verify` (ghim TOFU của ứng dụng). Sai chữ ký/khoá lạ -> đánh thức `fut` bằng lỗi,
         # không bao giờ thiết lập khoá phiên từ một bản bắt tay không tin được.
