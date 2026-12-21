@@ -4,9 +4,12 @@ name: release
 #  1. đóng gói server + client thành file chạy độc lập cho Windows, Linux, macOS và chạy smoke test trên từng bản,
 #  2. build image Docker của server (amd64 + arm64) và đẩy lên ghcr.io,
 #  3. tạo GitHub Release kèm các file đóng gói.
+# Đẩy lên main mà đụng tới phần đóng gói thì chạy thử (build + smoke test + build image), không đăng gì.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["packaging/**", "Dockerfile", ".github/workflows/release.yml", "backend/client/main.py"]
   workflow_dispatch:
 
 permissions:
@@ -50,7 +53,7 @@ jobs:
           cp dist/collabnet-server${{ matrix.ext }} dist/collabnet-client${{ matrix.ext }} LICENSE "$name"/
           cp packaging/QUICKSTART.txt "$name"/
           if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$name.zip" "$name" > /dev/null; else zip -qr "$name.zip" "$name"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.suffix }}
           path: collabnet-*.zip
@@ -60,15 +63,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/collabnet-server
           tags: |
@@ -78,11 +82,11 @@ jobs:
           labels: |
             org.opencontainers.image.title=CollabNet server
             org.opencontainers.image.description=Server for CollabNet, a LAN messenger on a custom UDP transport
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -94,11 +98,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: binaries-*
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: collabnet-*.zip
           generate_release_notes: true
