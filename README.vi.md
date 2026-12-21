@@ -1,6 +1,7 @@
 # CollabNet
 
 [![tests](https://github.com/hoangvy1006/collabnet-chat/actions/workflows/tests.yml/badge.svg)](https://github.com/hoangvy1006/collabnet-chat/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/hoangvy1006/collabnet-chat)](https://github.com/hoangvy1006/collabnet-chat/releases/latest)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -101,10 +102,37 @@ collabnet-chat/
 ├── frontend/                giao diện web: index.html, app.js, style.css (không framework, không cần build)
 ├── docs/                    sơ đồ, benchmark, load test, bài viết, hướng dẫn Wireshark, ảnh chụp màn hình
 ├── demo.py                  demo một lệnh: server + ba client đã đăng nhập
+├── packaging/               đóng gói PyInstaller, smoke test, QUICKSTART kèm bản phát hành
+├── site/                    trang giới thiệu (GitHub Pages)
+├── Dockerfile               image của server; docker-compose.yml đi kèm
 ├── .github/workflows/       CI: ruff, mypy, test kèm coverage trên Python 3.10 và 3.12
 ├── pyproject.toml           cấu hình ruff / mypy / coverage
 └── requirements.txt         thư viện duy nhất khi chạy: cryptography
 ```
+
+## Tải về và triển khai
+
+Trang giới thiệu: **https://hoangvy1006.github.io/collabnet-chat/**
+
+| Cách | Bạn nhận được |
+|---|---|
+| [Bản phát hành mới nhất](https://github.com/hoangvy1006/collabnet-chat/releases/latest) | `collabnet-server` và `collabnet-client` dạng file chạy độc lập cho Windows, Linux, macOS. Không cần cài Python; nhấp đúp vào client là trình duyệt tự mở. |
+| Docker | Server dạng image, `ghcr.io/hoangvy1006/collabnet-server` (amd64 và arm64). |
+| Mã nguồn | `python demo.py` để chạy thử trên một máy, hoặc làm theo phần [Cài đặt và chạy](#cài-đặt-và-chạy). |
+
+Cách dùng thường gặp trong mạng LAN: chạy server trên một máy luôn bật, mọi người dùng client.
+
+```bash
+# server bằng Docker (dữ liệu giữ lại trong volume collabnet-data khi khởi động lại)
+docker run -d --name collabnet --restart unless-stopped \
+  -p 9000:9000/tcp -p 9000:9000/udp -v collabnet-data:/data \
+  ghcr.io/hoangvy1006/collabnet-server
+# hoặc: docker compose up -d   (xem docker-compose.yml; trên Linux dùng network_mode: host để "Tìm trong LAN" hoạt động)
+```
+
+Mở cổng 9000 cho cả TCP và UDP trên tường lửa của máy server, rồi client kết nối tới `<IP LAN của server>:9000`. File chạy chưa được ký số nên Windows SmartScreen và macOS Gatekeeper sẽ cảnh báo ở lần mở đầu; `QUICKSTART.txt` trong mỗi file zip hướng dẫn cách cho phép.
+
+Bản phát hành do [.github/workflows/release.yml](.github/workflows/release.yml) tạo mỗi khi đẩy tag `v*`: build file chạy trên cả ba hệ điều hành, chạy [packaging/smoke_test.py](packaging/smoke_test.py) với từng bản (server, hai client, một tin nhắn mã hoá đầu cuối), đẩy image Docker và đăng bản phát hành. Tự build file chạy: `pip install pyinstaller && python packaging/build.py`.
 
 ## Cài đặt và chạy
 

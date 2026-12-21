@@ -1,6 +1,7 @@
 # CollabNet
 
 [![tests](https://github.com/hoangvy1006/collabnet-chat/actions/workflows/tests.yml/badge.svg)](https://github.com/hoangvy1006/collabnet-chat/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/hoangvy1006/collabnet-chat)](https://github.com/hoangvy1006/collabnet-chat/releases/latest)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -101,10 +102,37 @@ collabnet-chat/
 ├── frontend/                web UI: index.html, app.js, style.css (no framework, no build step)
 ├── docs/                    diagrams, benchmark, load test, blog post, Wireshark guide, screenshots
 ├── demo.py                  one-command demo: server + three signed-in clients
+├── packaging/               PyInstaller build, smoke test, QUICKSTART for release zips
+├── site/                    project page (GitHub Pages)
+├── Dockerfile               server image; docker-compose.yml next to it
 ├── .github/workflows/       CI: ruff, mypy, tests with coverage on Python 3.10 and 3.12
 ├── pyproject.toml           ruff / mypy / coverage settings
 └── requirements.txt         only runtime dependency: cryptography
 ```
+
+## Download and deploy
+
+Project page: **https://hoangvy1006.github.io/collabnet-chat/**
+
+| Way | What you get |
+|---|---|
+| [Latest release](https://github.com/hoangvy1006/collabnet-chat/releases/latest) | `collabnet-server` and `collabnet-client` as single executables for Windows, Linux and macOS. No Python needed; double-click the client and a browser tab opens. |
+| Docker | The server as a container image, `ghcr.io/hoangvy1006/collabnet-server` (amd64 and arm64). |
+| Source | `python demo.py` for a local demo, or the steps under [Getting started](#getting-started). |
+
+Typical LAN setup: run the server on one always-on machine and give everyone the client.
+
+```bash
+# server, with Docker (data survives restarts in the collabnet-data volume)
+docker run -d --name collabnet --restart unless-stopped \
+  -p 9000:9000/tcp -p 9000:9000/udp -v collabnet-data:/data \
+  ghcr.io/hoangvy1006/collabnet-server
+# or: docker compose up -d   (see docker-compose.yml; use network_mode: host on Linux for "Find on LAN")
+```
+
+Open port 9000 for both TCP and UDP on the server's firewall. Clients then connect to `<server LAN IP>:9000`. The executables are not code-signed, so Windows SmartScreen and macOS Gatekeeper warn on first launch; `QUICKSTART.txt` in each zip explains how to allow them.
+
+Releases are built by [.github/workflows/release.yml](.github/workflows/release.yml) whenever a `v*` tag is pushed: it builds the executables on all three systems, runs [packaging/smoke_test.py](packaging/smoke_test.py) against each (server, two clients, an end-to-end encrypted message), pushes the Docker image and publishes the release. To build the executables yourself: `pip install pyinstaller && python packaging/build.py`.
 
 ## Getting started
 
