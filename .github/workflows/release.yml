@@ -31,8 +31,10 @@ jobs:
           - os: macos-latest
             suffix: macos-arm64
             ext: ""
+            optional: true   # runner macOS arm64 hay thiếu chỗ: không để nó chặn bản phát hành
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    continue-on-error: ${{ matrix.optional == true }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -94,7 +96,8 @@ jobs:
 
   release:
     needs: [binaries, docker]
-    if: startsWith(github.ref, 'refs/tags/')
+    # Vẫn chạy khi job macOS hỏng hoặc không có runner; bản Windows + Linux (kiểm ở bước dưới) và image phải thành công.
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.docker.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -102,24 +105,46 @@ jobs:
         with:
           pattern: binaries-*
           merge-multiple: true
+      - name: Check the builds and write the release notes
+        shell: bash
+        env:
+          V: ${{ github.ref_name }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/collabnet-server
+        run: |
+          for s in windows-x64 linux-x64; do
+            test -f "collabnet-$V-$s.zip" || { echo "::error::missing the $s build"; exit 1; }
+          done
+          if [ -f "collabnet-$V-macos-arm64.zip" ]; then
+            mac="| macOS (Apple silicon) | \`collabnet-$V-macos-arm64.zip\` |"
+            mac_note=""
+          else
+            mac=""
+            mac_note="No macOS build this time (no GitHub runner was free). On a Mac, run from source: \`pip install -r requirements.txt && python demo.py\`."
+          fi
+          cat > notes.md <<EOF
+          ## Download
+
+          | System | File |
+          |---|---|
+          | Windows 10/11 (x64) | \`collabnet-$V-windows-x64.zip\` |
+          | Linux (x64) | \`collabnet-$V-linux-x64.zip\` |
+          $mac
+
+          Each zip holds \`collabnet-server\` and \`collabnet-client\`; no Python needed. Run the server on one machine,
+          then open the client on each user's machine. See \`QUICKSTART.txt\` inside the zip.
+
+          $mac_note
+
+          Server as a container:
+
+          \`\`\`bash
+          docker run -d --name collabnet -p 9000:9000/tcp -p 9000:9000/udp -v collabnet-data:/data $IMAGE:latest
+          \`\`\`
+          EOF
+          sed -i 's/^          //' notes.md
+          cat notes.md
       - uses: softprops/action-gh-release@v3
         with:
           files: collabnet-*.zip
           generate_release_notes: true
-          body: |
-            ## Download
-
-            | System | File |
-            |---|---|
-            | Windows 10/11 (x64) | `collabnet-${{ github.ref_name }}-windows-x64.zip` |
-            | Linux (x64) | `collabnet-${{ github.ref_name }}-linux-x64.zip` |
-            | macOS (Apple silicon) | `collabnet-${{ github.ref_name }}-macos-arm64.zip` |
-
-            Each zip holds `collabnet-server` and `collabnet-client`; no Python needed. Run the server on one machine,
-            then open the client on each user's machine. See `QUICKSTART.txt` inside the zip.
-
-            Server as a container:
-
-            ```bash
-            docker run -d --name collabnet -p 9000:9000/tcp -p 9000:9000/udp -v collabnet-data:/data ghcr.io/${{ github.repository_owner }}/collabnet-server:latest
-            ```
+          body_path: notes.md
