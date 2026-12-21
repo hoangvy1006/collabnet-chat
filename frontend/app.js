@@ -18,6 +18,7 @@ const S = {
   files: new Map(), blobs: new Map(),   // File gốc (để gửi lại) và URL xem trước ảnh của file mình gửi
   maxFile: HARD_MAX_UPLOAD, filter: "", rtt: [], cwnd: [], nearBottom: true, pending: 0,
   known: {}, groups: new Map(), seenMine: {}, seenOthers: {},
+  e2e: { enabled: false, peers: {} },   // mã hoá đầu cuối: ai có khoá + mã bảo mật của từng cặp
   typing: new Map(),           // conv -> Map(user -> hạn hết hiệu lực)
   reply: null, hidden: new Set(), search: { q: "", hits: [], idx: -1 }, lmId: null,
   lastTyping: { to: null, t: 0 },
@@ -33,32 +34,34 @@ function icon(name, cls) {
 function toast(text, kind) {
   const t = el("div", "toast " + (kind || ""), text); $("toasts").appendChild(t); setTimeout(() => t.remove(), 5200);
 }
-const nf = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
+/* Định dạng số / ngày giờ theo ngôn ngữ giao diện (đổi ngôn ngữ thì tải lại trang). */
+const LOC = LANG === "en" ? "en-GB" : "vi-VN";
+const nf = new Intl.NumberFormat(LOC, { maximumFractionDigits: 1 });
 const fmtSize = (n) => n < 1024 ? n + " B" : n < 1048576 ? nf.format(n / 1024) + " KB" : n < 1073741824 ? nf.format(n / 1048576) + " MB" : nf.format(n / 1073741824) + " GB";
-const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString(LOC, { hour: "2-digit", minute: "2-digit" });
 const dayKey = (ts) => new Date(ts * 1000).toDateString();
 function dayLabel(ts) {
   const d = new Date(ts * 1000), t = new Date(), y = new Date(Date.now() - 864e5);
-  if (d.toDateString() === t.toDateString()) return "Hôm nay";
-  if (d.toDateString() === y.toDateString()) return "Hôm qua";
-  return d.toLocaleDateString("vi-VN", { weekday: "long", day: "numeric", month: "numeric" });
+  if (d.toDateString() === t.toDateString()) return tr("Hôm nay");
+  if (d.toDateString() === y.toDateString()) return tr("Hôm qua");
+  return d.toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "numeric" });
 }
 /* "Truy cập 5 phút trước" như Zalo. */
 function fmtAgo(ts) {
   if (!ts) return "";
   const s = Math.max(0, Date.now() / 1000 - ts);
-  if (s < 60) return "vừa xong";
-  if (s < 3600) return Math.floor(s / 60) + " phút trước";
-  if (s < 86400) return Math.floor(s / 3600) + " giờ trước";
-  if (s < 7 * 86400) return Math.floor(s / 86400) + " ngày trước";
-  return new Date(ts * 1000).toLocaleDateString("vi-VN");
+  if (s < 60) return tr("vừa xong");
+  if (s < 3600) return Math.floor(s / 60) + tr(" phút trước");
+  if (s < 86400) return Math.floor(s / 3600) + tr(" giờ trước");
+  if (s < 7 * 86400) return Math.floor(s / 86400) + tr(" ngày trước");
+  return new Date(ts * 1000).toLocaleDateString(LOC);
 }
 function hue(name) { let h = 0; for (const c of String(name)) h = (h * 31 + c.codePointAt(0)) % 360; return h; }
 const isGroup = (k) => typeof k === "string" && k.startsWith("#");
 const isMulti = (k) => k === "*" || isGroup(k);
 function convName(k) {
-  if (k === "*") return "Cả nhóm";
-  if (isGroup(k)) { const g = S.groups.get(k); return g ? g.name : "Nhóm"; }
+  if (k === "*") return tr("Cả nhóm");
+  if (isGroup(k)) { const g = S.groups.get(k); return g ? g.name : tr("Nhóm"); }
   return k;
 }
 function avatar(key, cls, presence) {
@@ -73,29 +76,30 @@ function avatar(key, cls, presence) {
 function vi(t) {
   t = String(t || "");
   let m;
-  if ((m = t.match(/New server pinned: (.*)/))) return "Đã ghi nhớ khoá của server (" + m[1].slice(0, 17) + "…).";
-  if (/Reconnected to server/i.test(t)) return "Đã kết nối lại với server.";
-  if (/Re-login failed/i.test(t)) return "Đăng nhập lại thất bại: " + vi(t.replace(/^Re-login failed:\s*/i, ""));
-  if (/SERVER KEY CHANGED/i.test(t)) return "Khoá của server đã thay đổi (có thể bị tấn công man-in-the-middle). Đã từ chối kết nối.";
-  if (/wrong password/i.test(t)) return "Sai mật khẩu.";
-  if (/password too short/i.test(t)) return "Mật khẩu cần ít nhất 4 ký tự.";
-  if (/invalid username/i.test(t)) return "Tên người dùng gồm 2–24 ký tự: chữ, số, _ . -";
-  if (/is not online/i.test(t)) return "Người nhận đang offline.";
-  if (/too large|invalid or too large/i.test(t)) return "File vượt quá giới hạn của server.";
-  if (/corrupted or incomplete/i.test(t)) return "File bị lỗi hoặc truyền chưa đủ.";
-  if (/logged in from another/i.test(t)) return "Tài khoản này vừa đăng nhập ở nơi khác.";
-  if (/rejected by server/i.test(t)) return "Server từ chối file này.";
-  if (/upload interrupted/i.test(t)) return "Đã dừng gửi.";
-  if (/peer key mismatch/i.test(t)) return "Khoá của người nhận đã thay đổi. Đã từ chối kết nối P2P.";
-  if (/peer-to-peer/i.test(t)) return "Không kết nối trực tiếp (P2P) được tới người nhận. Kiểm tra firewall / mạng LAN.";
-  if (/not a member of this group/i.test(t)) return "Bạn không còn là thành viên của nhóm này.";
-  if (/only the group owner/i.test(t)) return "Chỉ trưởng nhóm mới xoá được thành viên.";
-  if (/needs a name and at least one/i.test(t)) return "Nhóm cần có tên và ít nhất một thành viên khác.";
-  if (/own messages/i.test(t)) return "Chỉ thu hồi được tin của chính bạn.";
-  if (/too late to recall/i.test(t)) return "Chỉ thu hồi được tin gửi trong vòng 24 giờ.";
-  if (/message not found/i.test(t)) return "Không tìm thấy tin nhắn (có thể chưa lưu trên server).";
-  if (/not available on this machine/i.test(t)) return "File không còn trên máy này nên không chuyển tiếp được.";
-  if (/not connected/i.test(t)) return "Chưa kết nối tới server.";
+  if ((m = t.match(/New server pinned: (.*)/))) return tr("Đã ghi nhớ khoá của server (") + m[1].slice(0, 17) + "…).";
+  if (/Reconnected to server/i.test(t)) return tr("Đã kết nối lại với server.");
+  if ((m = t.match(/End-to-end key of (.+) changed/))) return tr("Khoá mã hoá đầu cuối của ") + m[1] + tr(" vừa thay đổi (đổi máy hoặc cài lại). Hãy so lại mã bảo mật.");
+  if (/Re-login failed/i.test(t)) return tr("Đăng nhập lại thất bại: ") + vi(t.replace(/^Re-login failed:\s*/i, ""));
+  if (/SERVER KEY CHANGED/i.test(t)) return tr("Khoá của server đã thay đổi (có thể bị tấn công man-in-the-middle). Đã từ chối kết nối.");
+  if (/wrong password/i.test(t)) return tr("Sai mật khẩu.");
+  if (/password too short/i.test(t)) return tr("Mật khẩu cần ít nhất 4 ký tự.");
+  if (/invalid username/i.test(t)) return tr("Tên người dùng gồm 2–24 ký tự: chữ, số, _ . -");
+  if (/is not online/i.test(t)) return tr("Người nhận đang offline.");
+  if (/too large|invalid or too large/i.test(t)) return tr("File vượt quá giới hạn của server.");
+  if (/corrupted or incomplete/i.test(t)) return tr("File bị lỗi hoặc truyền chưa đủ.");
+  if (/logged in from another/i.test(t)) return tr("Tài khoản này vừa đăng nhập ở nơi khác.");
+  if (/rejected by server/i.test(t)) return tr("Server từ chối file này.");
+  if (/upload interrupted/i.test(t)) return tr("Đã dừng gửi.");
+  if (/peer key mismatch/i.test(t)) return tr("Khoá của người nhận đã thay đổi. Đã từ chối kết nối P2P.");
+  if (/peer-to-peer/i.test(t)) return tr("Không kết nối trực tiếp (P2P) được tới người nhận. Kiểm tra firewall / mạng LAN.");
+  if (/not a member of this group/i.test(t)) return tr("Bạn không còn là thành viên của nhóm này.");
+  if (/only the group owner/i.test(t)) return tr("Chỉ trưởng nhóm mới xoá được thành viên.");
+  if (/needs a name and at least one/i.test(t)) return tr("Nhóm cần có tên và ít nhất một thành viên khác.");
+  if (/own messages/i.test(t)) return tr("Chỉ thu hồi được tin của chính bạn.");
+  if (/too late to recall/i.test(t)) return tr("Chỉ thu hồi được tin gửi trong vòng 24 giờ.");
+  if (/message not found/i.test(t)) return tr("Không tìm thấy tin nhắn (có thể chưa lưu trên server).");
+  if (/not available on this machine/i.test(t)) return tr("File không còn trên máy này nên không chuyển tiếp được.");
+  if (/not connected/i.test(t)) return tr("Chưa kết nối tới server.");
   return t;
 }
 async function api(path, body) {
@@ -154,7 +158,7 @@ function notifyIncoming(key, it) {
   if (it.mine || it.type === "sys") return;
   if (key !== S.active || document.hidden) {
     S.unread.set(key, (S.unread.get(key) || 0) + 1);
-    if (mentionsMe(it)) { S.mentions.add(key); toast(it.from + " đã nhắc đến bạn trong " + convName(key)); }
+    if (mentionsMe(it)) { S.mentions.add(key); toast(it.from + tr(" đã nhắc đến bạn trong ") + convName(key)); }
     updateTitle();
   }
 }
@@ -194,20 +198,20 @@ function schedule(k) { dirty.add(k); if (!raf) raf = requestAnimationFrame(() =>
 const others = () => S.peers.filter((p) => p.user !== S.user);
 const peerOf = (k) => S.peers.find((p) => p.user === k);
 function sysText(it) {
-  const who = it.from === S.user ? "Bạn" : it.from, us = (it.users || []).map((u) => (u === S.user ? "bạn" : u)).join(", ");
+  const who = it.from === S.user ? tr("Bạn") : it.from, us = (it.users || []).map((u) => (u === S.user ? tr("bạn") : u)).join(", ");
   switch (it.sys) {
-    case "create": return who + " đã tạo nhóm “" + (it.name || "") + "”" + (us ? " cùng " + us : "");
-    case "rename": return who + " đã đổi tên nhóm thành “" + (it.name || "") + "”";
-    case "add": return who + " đã thêm " + us + " vào nhóm";
-    case "remove": return who + " đã xoá " + us + " khỏi nhóm";
-    case "leave": return who + " đã rời nhóm";
-    default: return who + " đã cập nhật nhóm";
+    case "create": return who + tr(" đã tạo nhóm “") + (it.name || "") + "”" + (us ? tr(" cùng ") + us : "");
+    case "rename": return who + tr(" đã đổi tên nhóm thành “") + (it.name || "") + "”";
+    case "add": return who + tr(" đã thêm ") + us + tr(" vào nhóm");
+    case "remove": return who + tr(" đã xoá ") + us + tr(" khỏi nhóm");
+    case "leave": return who + tr(" đã rời nhóm");
+    default: return who + tr(" đã cập nhật nhóm");
   }
 }
 function snippet(it) {
-  if (it.recalled) return "Tin nhắn đã được thu hồi";
+  if (it.recalled) return tr("Tin nhắn đã được thu hồi");
   if (it.type === "sys") return sysText(it);
-  return it.type === "file" ? "Tệp " + it.name : (it.text || "").replace(/\s+/g, " ");
+  return it.type === "file" ? tr("Tệp ") + it.name : (it.text || "").replace(/\s+/g, " ");
 }
 function typers(k) {
   const m = S.typing.get(k); if (!m) return [];
@@ -216,10 +220,10 @@ function typers(k) {
 }
 function preview(c) {
   const t = typers(c.key);
-  if (t.length) return { text: (isMulti(c.key) ? t.join(", ") + " " : "") + "đang soạn tin…", typing: true };
+  if (t.length) return { text: (isMulti(c.key) ? t.join(", ") + " " : "") + tr("đang soạn tin…"), typing: true };
   const vis = c.items.filter(visible), it = vis[vis.length - 1];
-  if (!it) return { text: c.key === "*" ? "Chưa có tin nhắn" : isGroup(c.key) ? "Nhóm mới, gửi lời chào nhé" : "Bắt đầu trò chuyện" };
-  const who = it.type === "sys" ? "" : it.mine ? "Bạn: " : isMulti(c.key) ? it.from + ": " : "";
+  if (!it) return { text: c.key === "*" ? tr("Chưa có tin nhắn") : isGroup(c.key) ? tr("Nhóm mới, gửi lời chào nhé") : tr("Bắt đầu trò chuyện") };
+  const who = it.type === "sys" ? "" : it.mine ? tr("Bạn: ") : isMulti(c.key) ? it.from + ": " : "";
   return { text: who + snippet(it) };
 }
 function lastAct(k) {
@@ -246,7 +250,7 @@ function renderRail() {
     const body = el("div"), top = el("div", "c-top"), bot = el("div", "c-bot");
     const last = c.items[c.items.length - 1], pv = preview(c);
     top.append(el("span", "c-name", convName(k)), el("span", "c-time", last ? fmtTime(last.ts) : ""));
-    const off = !online ? (S.known[k] ? "Truy cập " + fmtAgo(S.known[k]) + " · " : "Offline · ") : "";
+    const off = !online ? (S.known[k] ? tr("Truy cập ") + fmtAgo(S.known[k]) + " · " : "Offline · ") : "";
     bot.appendChild(el("span", "c-prev" + (pv.typing ? " typing-txt" : ""), pv.typing ? pv.text : off + pv.text));
     if (S.mentions.has(k)) bot.appendChild(el("span", "badge at", "@"));
     if (un) bot.appendChild(el("span", "badge", un > 99 ? "99+" : String(un)));
@@ -255,27 +259,32 @@ function renderRail() {
     b.onclick = () => openConv(k);
     return b;
   };
-  if (!q || fold("cả nhóm").includes(q)) box.appendChild(row("*"));
-  if (groups.length) box.appendChild(el("div", "sect", "Nhóm"));
+  if (!q || fold(tr("cả nhóm")).includes(q)) box.appendChild(row("*"));
+  if (groups.length) box.appendChild(el("div", "sect", tr("Nhóm")));
   for (const k of groups) box.appendChild(row(k));
-  if (list.length) box.appendChild(el("div", "sect", q ? "Danh bạ" : "Tin nhắn riêng"));
+  if (list.length) box.appendChild(el("div", "sect", q ? tr("Danh bạ") : tr("Tin nhắn riêng")));
   for (const k of list) box.appendChild(row(k));
-  if (!list.length && !groups.length && !q) box.appendChild(el("p", "empty-note", "Chưa có ai khác online. Khi có người đăng nhập, họ sẽ hiện ở đây. Bấm biểu tượng ＋ để tạo nhóm.")).style.padding = "10px 12px";
-  if (q && !list.length && !groups.length) box.appendChild(el("p", "empty-note", "Không tìm thấy “" + S.filter.trim() + "”.")).style.padding = "10px 12px";
+  if (!list.length && !groups.length && !q) box.appendChild(el("p", "empty-note", tr("Chưa có ai khác online. Khi có người đăng nhập, họ sẽ hiện ở đây. Bấm biểu tượng ＋ để tạo nhóm."))).style.padding = "10px 12px";
+  if (q && !list.length && !groups.length) box.appendChild(el("p", "empty-note", tr("Không tìm thấy “") + S.filter.trim() + "”.")).style.padding = "10px 12px";
 }
 function renderHead() {
   const k = S.active, p = peerOf(k);
   $("chatTitle").textContent = convName(k);
   let sub;
-  if (k === "*") sub = others().length ? others().length + 1 + " người đang online" : "Chỉ có bạn đang online";
+  if (k === "*") sub = others().length ? others().length + 1 + tr(" người đang online") : tr("Chỉ có bạn đang online");
   else if (isGroup(k)) {
     const g = S.groups.get(k), mem = g ? g.members : [];
     const on = mem.filter((u) => u === S.user || peerOf(u)).length;
-    sub = mem.length + " thành viên · " + on + " đang online";
-  } else sub = p ? "Đang online · " + p.ip + ":" + p.port : S.known[k] ? "Truy cập " + fmtAgo(S.known[k]) : "Đang offline";
+    sub = mem.length + tr(" thành viên · ") + on + tr(" đang online");
+  } else {
+    sub = p ? tr("Đang online · ") + p.ip + ":" + p.port : S.known[k] ? tr("Truy cập ") + fmtAgo(S.known[k]) : tr("Đang offline");
+    sub += " · " + (S.e2e.peers[k] ? tr("Mã hoá đầu cuối") : tr("Chưa mã hoá đầu cuối"));
+  }
   $("chatSub").textContent = sub;
   $("headAv").replaceChildren(avatar(k, "", isMulti(k) ? undefined : !!p));
-  $("infoBtn").classList.toggle("hidden", !isGroup(k));
+  $("infoBtn").classList.toggle("hidden", k === "*");
+  const info = isGroup(k) ? tr("Thông tin nhóm") : tr("Bảo mật cuộc trò chuyện");
+  $("infoBtn").title = info; $("infoBtn").setAttribute("aria-label", info);
   renderPins();
   updateComposer();
 }
@@ -283,9 +292,9 @@ function updateComposer() {
   const k = S.active, gone = !isMulti(k) && !peerOf(k), ok = S.online;
   const t = $("text");
   t.disabled = !ok; $("sendBtn").disabled = !ok || !t.value.trim(); $("attach").disabled = !ok;
-  t.placeholder = !S.online ? "Đang chờ kết nối…" : gone ? "Nhắn cho " + k + " (nhận khi họ đăng nhập lại)" : k === "*" ? "Nhắn hoặc gửi file cho cả nhóm · @ để nhắc tên" : isGroup(k) ? "Nhắn tới " + convName(k) + " · @ để nhắc tên" : "Nhắn cho " + k;
+  t.placeholder = !S.online ? tr("Đang chờ kết nối…") : gone ? tr("Nhắn cho ") + k + tr(" (nhận khi họ đăng nhập lại)") : k === "*" ? tr("Nhắn hoặc gửi file cho cả nhóm · @ để nhắc tên") : isGroup(k) ? tr("Nhắn tới ") + convName(k) + tr(" · @ để nhắc tên") : tr("Nhắn cho ") + k;
   const n = $("cnotice");
-  if (gone && ok) { n.textContent = k + " đang offline" + (S.known[k] ? " (truy cập " + fmtAgo(S.known[k]) + ")" : "") + ". Tin nhắn và file vẫn được gửi; họ sẽ thấy khi đăng nhập lại."; n.classList.remove("hidden"); }
+  if (gone && ok) { n.textContent = k + tr(" đang offline") + (S.known[k] ? tr(" (truy cập ") + fmtAgo(S.known[k]) + ")" : "") + tr(". Tin nhắn và file vẫn được gửi; họ sẽ thấy khi đăng nhập lại."); n.classList.remove("hidden"); }
   else n.classList.add("hidden");
 }
 function openConv(k, keepPane) {
@@ -334,11 +343,11 @@ function richText(text, q) {
 const isImg = (n) => /\.(png|jpe?g|gif|webp)$/i.test(n || "");
 const ext = (n) => ((n || "").split(".").pop() || "").slice(0, 4).toUpperCase() || "FILE";
 function stateText(it) {
-  if (it.status === "pending") return "Đang gửi…";
-  if (it.status === "failed") return vi(it.error) || "Chưa gửi được";
+  if (it.status === "pending") return tr("Đang gửi…");
+  if (it.status === "failed") return vi(it.error) || tr("Chưa gửi được");
   // Tin khôi phục từ HISTORY không có trường `n` (chỉ tin vừa gửi mới biết số người nhận).
-  if (isMulti(it.to)) return it.n == null ? "Đã gửi" : (it.n === 0 ? "Đã lưu · người offline sẽ thấy khi đăng nhập" : "Đã gửi tới " + it.n + " người đang online");
-  return "Đã gửi";
+  if (isMulti(it.to)) return it.n == null ? tr("Đã gửi") : (it.n === 0 ? tr("Đã lưu · người offline sẽ thấy khi đăng nhập") : tr("Đã gửi tới ") + it.n + tr(" người đang online"));
+  return tr("Đã gửi");
 }
 function lastMine(c) {
   for (let i = c.items.length - 1; i >= 0; i--) { const it = c.items[i]; if (it.mine && it.type !== "sys" && visible(it) && !it.recalled) return it; }
@@ -348,12 +357,12 @@ function lastMine(c) {
 function receiptText(it) {
   const k = convKey(it), seen = S.seenOthers[k] || {};
   if (!isMulti(k)) {
-    if ((seen[k] || 0) >= it.ts) return "Đã xem";
-    return it.n > 0 || peerOf(k) ? "Đã nhận" : "Đã gửi";
+    if ((seen[k] || 0) >= it.ts) return tr("Đã xem");
+    return it.n > 0 || peerOf(k) ? tr("Đã nhận") : tr("Đã gửi");
   }
   const by = Object.keys(seen).filter((u) => u !== S.user && seen[u] >= it.ts);
   if (!by.length) return stateText(it);
-  return "Đã xem bởi " + (by.length <= 3 ? by.join(", ") : by.slice(0, 3).join(", ") + " và " + (by.length - 3) + " người");
+  return tr("Đã xem bởi ") + (by.length <= 3 ? by.join(", ") : by.slice(0, 3).join(", ") + tr(" và ") + (by.length - 3) + tr(" người"));
 }
 function refreshReceipt() {
   const c = conv(S.active), lm = lastMine(c);
@@ -371,12 +380,12 @@ function fillMeta(it, meta) {
   s.appendChild(document.createTextNode(it.status === "sent" && it.id === S.lmId ? receiptText(it) : stateText(it)));
   meta.appendChild(s);
   if (it.status === "failed" && it.type === "msg") {
-    const b = el("button"); b.append(icon("retry"), document.createTextNode("Gửi lại")); b.onclick = () => retryMsg(it); meta.appendChild(b);
+    const b = el("button"); b.append(icon("retry"), document.createTextNode(tr("Gửi lại"))); b.onclick = () => retryMsg(it); meta.appendChild(b);
   }
 }
 function buildQuote(rq) {
   const q = el("button", "quote"); q.type = "button";
-  q.append(el("strong", "", rq.from === S.user ? "Bạn" : rq.from || ""), el("span", "", rq.recalled ? "Tin nhắn đã được thu hồi" : (rq.kind === "file" ? "📎 " : "") + (rq.text || "")));
+  q.append(el("strong", "", rq.from === S.user ? tr("Bạn") : rq.from || ""), el("span", "", rq.recalled ? tr("Tin nhắn đã được thu hồi") : (rq.kind === "file" ? "📎 " : "") + (rq.text || "")));
   q.onclick = (e) => { e.stopPropagation(); jumpTo(rq.id); };
   return q;
 }
@@ -385,7 +394,7 @@ function buildReacts(it, ref) {
   ref.reacts.replaceChildren(); ref.reacts.classList.toggle("hidden", !keys.length);
   for (const e of keys) {
     const us = r[e], b = el("button", "react" + (us.includes(S.user) ? " own" : ""));
-    b.type = "button"; b.title = us.map((u) => (u === S.user ? "Bạn" : u)).join(", ");
+    b.type = "button"; b.title = us.map((u) => (u === S.user ? tr("Bạn") : u)).join(", ");
     b.append(document.createTextNode(e), el("span", "", us.length > 1 ? String(us.length) : ""));
     b.onclick = () => react(it, e);
     ref.reacts.appendChild(b);
@@ -403,22 +412,23 @@ function buildRow(it, grouped) {
   const wrap = el("div", "bwrap"), b = el("div", "bubble");
   if (group && !grouped) { const w = el("div", "who", it.from); w.style.setProperty("--h", hue(it.from)); b.appendChild(w); }
   const meta = el("div", "meta"), reacts = el("div", "reacts hidden"), ref = { row, bubble: b, meta, reacts, grouped };
-  if (it.recalled) { b.classList.add("recalled"); b.appendChild(el("div", "text", "Tin nhắn đã được thu hồi")); }
+  if (it.recalled) { b.classList.add("recalled"); b.appendChild(el("div", "text", tr("Tin nhắn đã được thu hồi"))); }
   else {
-    if (it.fwd) { const f = el("div", "fwd"); f.append(icon("fwd"), document.createTextNode("Đã chuyển tiếp")); b.appendChild(f); }
+    if (it.fwd) { const f = el("div", "fwd"); f.append(icon("fwd"), document.createTextNode(tr("Đã chuyển tiếp"))); b.appendChild(f); }
     if (it.rq) b.appendChild(buildQuote(it.rq));
-    if (it.type === "msg") { const t = el("div", "text"); t.appendChild(richText(it.text || "", S.search.q)); b.appendChild(t); }
+    if (it.type === "msg" && it.e2e_error) { const t = el("div", "text undecryptable"); t.append(icon("lock"), document.createTextNode(tr("Không giải mã được tin nhắn này"))); b.appendChild(t); }
+    else if (it.type === "msg") { const t = el("div", "text"); t.appendChild(richText(it.text || "", S.search.q)); b.appendChild(t); }
     else buildFile(it, b, ref);
   }
   b.appendChild(meta); wrap.append(b, reacts);
   // thanh thao tác hiện khi rê chuột (máy tính) — trên điện thoại giữ lâu tin nhắn để mở menu
   const acts = el("div", "acts");
   if (!it.recalled && it.status !== "pending" && it.status !== "failed") {
-    const rb = el("button"); rb.type = "button"; rb.title = "Trả lời"; rb.setAttribute("aria-label", "Trả lời"); rb.appendChild(icon("reply")); rb.onclick = () => setReply(it);
-    const lk = el("button", "quick"); lk.type = "button"; lk.title = "Thích"; lk.setAttribute("aria-label", "Thả tim"); lk.textContent = "❤️"; lk.onclick = () => react(it, "❤️");
+    const rb = el("button"); rb.type = "button"; rb.title = tr("Trả lời"); rb.setAttribute("aria-label", tr("Trả lời")); rb.appendChild(icon("reply")); rb.onclick = () => setReply(it);
+    const lk = el("button", "quick"); lk.type = "button"; lk.title = tr("Thích"); lk.setAttribute("aria-label", tr("Thả tim")); lk.textContent = "❤️"; lk.onclick = () => react(it, "❤️");
     acts.append(rb, lk);
   }
-  const mb = el("button"); mb.type = "button"; mb.title = "Thêm"; mb.setAttribute("aria-label", "Thêm thao tác"); mb.appendChild(icon("more")); mb.onclick = (e) => { e.stopPropagation(); openMenu(it, mb); };
+  const mb = el("button"); mb.type = "button"; mb.title = tr("Thêm"); mb.setAttribute("aria-label", tr("Thêm thao tác")); mb.appendChild(icon("more")); mb.onclick = (e) => { e.stopPropagation(); openMenu(it, mb); };
   acts.appendChild(mb);
   row.append(wrap, acts);
   row.addEventListener("contextmenu", (e) => { e.preventDefault(); openMenu(it, b); });
@@ -454,25 +464,25 @@ function patch(it) {
   const pct = it.size ? Math.min(100, (it.done / it.size) * 100) : 100;
   ref.fill.style.width = pct + "%"; ref.name.replaceChildren(); addHl(ref.name, it.name || "", S.search.q);
   let sub;
-  if (it.status === "failed") sub = vi(it.error) || "Không gửi được";
-  else if (it.status === "queued") sub = it.mine ? "Sẽ gửi khi người nhận online" : "Đang chờ người gửi truyền file";
-  else if (it.status === "done") sub = (it.mine ? (isMulti(it.to) ? "Đã gửi vào nhóm " : "Đã gửi ") : "Đã nhận ") + fmtSize(it.size);
-  else if (it.phase === "upload" && it.mine) sub = "Đang chuẩn bị… " + Math.round(pct) + "%";
+  if (it.status === "failed") sub = vi(it.error) || tr("Không gửi được");
+  else if (it.status === "queued") sub = it.mine ? tr("Sẽ gửi khi người nhận online") : tr("Đang chờ người gửi truyền file");
+  else if (it.status === "done") sub = (it.mine ? (isMulti(it.to) ? tr("Đã gửi vào nhóm ") : tr("Đã gửi ")) : tr("Đã nhận ")) + fmtSize(it.size);
+  else if (it.phase === "upload" && it.mine) sub = tr("Đang chuẩn bị… ") + Math.round(pct) + "%";
   else {
     const sp = it._t && it._t.speed; let eta = "";
-    if (sp > 1024) { const s = Math.ceil((it.size - it.done) / sp); eta = " · còn " + (s >= 60 ? Math.ceil(s / 60) + " phút" : s + " giây"); }
-    sub = (it.mine ? "Đang gửi " : "Đang nhận ") + Math.round(pct) + "% · " + fmtSize(it.done) + " / " + fmtSize(it.size) + (sp > 1024 ? " · " + fmtSize(sp) + "/s" + eta : "");
+    if (sp > 1024) { const s = Math.ceil((it.size - it.done) / sp); eta = tr(" · còn ") + (s >= 60 ? Math.ceil(s / 60) + tr(" phút") : s + tr(" giây")); }
+    sub = (it.mine ? tr("Đang gửi ") : tr("Đang nhận ")) + Math.round(pct) + "% · " + fmtSize(it.done) + " / " + fmtSize(it.size) + (sp > 1024 ? " · " + fmtSize(sp) + "/s" + eta : "");
   }
   ref.sub.textContent = sub;
   ref.act.replaceChildren();
   if (it.status === "active" && it.mine && it.xhr) {
-    const x = el("button"); x.title = "Huỷ gửi"; x.setAttribute("aria-label", "Huỷ gửi"); x.appendChild(icon("x")); x.onclick = () => cancelUpload(it); ref.act.appendChild(x);
+    const x = el("button"); x.title = tr("Huỷ gửi"); x.setAttribute("aria-label", tr("Huỷ gửi")); x.appendChild(icon("x")); x.onclick = () => cancelUpload(it); ref.act.appendChild(x);
   }
   if (it.status === "failed" && it.mine && S.files.has(it.id)) {
-    const r = el("button"); r.title = "Gửi lại"; r.setAttribute("aria-label", "Gửi lại"); r.appendChild(icon("retry")); r.onclick = () => retryFile(it); ref.act.appendChild(r);
+    const r = el("button"); r.title = tr("Gửi lại"); r.setAttribute("aria-label", tr("Gửi lại")); r.appendChild(icon("retry")); r.onclick = () => retryFile(it); ref.act.appendChild(r);
   }
   if (it.status === "done" && !it.mine) {
-    const a = el("a"); a.href = "/api/download/" + encodeURIComponent(it.name); a.download = it.name; a.title = "Tải về"; a.setAttribute("aria-label", "Tải " + it.name); a.appendChild(icon("download")); ref.act.appendChild(a);
+    const a = el("a"); a.href = "/api/download/" + encodeURIComponent(it.name); a.download = it.name; a.title = tr("Tải về"); a.setAttribute("aria-label", tr("Tải ") + it.name); a.appendChild(icon("download")); ref.act.appendChild(a);
     if (isImg(it.name)) setThumb(ref, "/api/download/" + encodeURIComponent(it.name) + "?inline=1", "/api/download/" + encodeURIComponent(it.name) + "?inline=1", it.name);
   }
 }
@@ -483,10 +493,10 @@ function rebuild(it) {
 }
 function emptyState() {
   const d = el("div", "empty"), k = S.active;
-  d.append(el("strong", "", k === "*" ? "Chưa có tin nhắn nào" : isGroup(k) ? "Chào mừng tới " + convName(k) : "Trò chuyện riêng với " + k),
-    document.createTextNode(k === "*" ? "Gửi lời chào hoặc thả file vào đây. Người đang offline vẫn nhận được khi đăng nhập lại."
-      : isGroup(k) ? "Chỉ thành viên nhóm mới thấy tin nhắn và file ở đây. Gõ @ để nhắc tên một thành viên."
-        : "Tin nhắn và file ở đây chỉ gửi tới " + k + ", kể cả khi họ đang offline."));
+  d.append(el("strong", "", k === "*" ? tr("Chưa có tin nhắn nào") : isGroup(k) ? tr("Chào mừng tới ") + convName(k) : tr("Trò chuyện riêng với ") + k),
+    document.createTextNode(k === "*" ? tr("Gửi lời chào hoặc thả file vào đây. Người đang offline vẫn nhận được khi đăng nhập lại.")
+      : isGroup(k) ? tr("Chỉ thành viên nhóm mới thấy tin nhắn và file ở đây. Gõ @ để nhắc tên một thành viên.")
+        : tr("Tin nhắn và file ở đây chỉ gửi tới ") + k + tr(", kể cả khi họ đang offline.")));
   return d;
 }
 function renderLog(stick) {
@@ -520,12 +530,12 @@ function showNew(res) {
   appendRow(log, it, idx > 0 ? vis[idx - 1] : null);
   refreshReceipt();
   if (keep) { scrollBottom(true); markSeen(); }
-  else { S.pending++; $("jumpText").textContent = S.pending + " tin mới"; $("jump").classList.remove("hidden"); }
+  else { S.pending++; $("jumpText").textContent = S.pending + tr(" tin mới"); $("jump").classList.remove("hidden"); }
 }
 /* Cuộn tới một tin (bấm vào trích dẫn / tin đã ghim / kết quả tìm kiếm) và nháy sáng nó. */
 function jumpTo(id) {
   const ref = S.nodes.get(id);
-  if (!ref) return toast("Không tìm thấy tin nhắn gốc trong cuộc trò chuyện này.");
+  if (!ref) return toast(tr("Không tìm thấy tin nhắn gốc trong cuộc trò chuyện này."));
   ref.row.scrollIntoView({ block: "center", behavior: "smooth" });
   ref.row.classList.remove("flash"); void ref.row.offsetWidth; ref.row.classList.add("flash");
 }
@@ -538,21 +548,21 @@ function renderPins() {
   if (!pins.length) return;
   const top = pins[0], main = el("button", "pin-main"); main.type = "button";
   const txt = el("div", "pin-txt");
-  txt.append(el("strong", "", "Tin nhắn đã ghim" + (pins.length > 1 ? " · " + pins.length : "")), el("span", "", (top.mine ? "Bạn" : top.from) + ": " + snippet(top)));
+  txt.append(el("strong", "", tr("Tin nhắn đã ghim") + (pins.length > 1 ? " · " + pins.length : "")), el("span", "", (top.mine ? tr("Bạn") : top.from) + ": " + snippet(top)));
   main.append(icon("pin"), txt); main.onclick = () => jumpTo(top.id);
   box.appendChild(main);
   if (pins.length > 1) {
-    const more = el("button", "iconbtn"); more.type = "button"; more.title = "Xem tất cả tin đã ghim"; more.setAttribute("aria-label", "Xem tất cả tin đã ghim"); more.appendChild(icon("chev"));
+    const more = el("button", "iconbtn"); more.type = "button"; more.title = tr("Xem tất cả tin đã ghim"); more.setAttribute("aria-label", tr("Xem tất cả tin đã ghim")); more.appendChild(icon("chev"));
     const list = el("div", "pin-list hidden");
     for (const p of pins) {
-      const r = el("div", "pin-row"), go = el("button", "", (p.mine ? "Bạn" : p.from) + ": " + snippet(p)); go.type = "button"; go.onclick = () => { list.classList.add("hidden"); jumpTo(p.id); };
-      const un = el("button", "pin-un", "Bỏ ghim"); un.type = "button"; un.onclick = () => pin(p, false);
+      const r = el("div", "pin-row"), go = el("button", "", (p.mine ? tr("Bạn") : p.from) + ": " + snippet(p)); go.type = "button"; go.onclick = () => { list.classList.add("hidden"); jumpTo(p.id); };
+      const un = el("button", "pin-un", tr("Bỏ ghim")); un.type = "button"; un.onclick = () => pin(p, false);
       r.append(go, un); list.appendChild(r);
     }
     more.onclick = (e) => { e.stopPropagation(); list.classList.toggle("hidden"); };
     box.append(more, list);
   } else {
-    const un = el("button", "pin-un", "Bỏ ghim"); un.type = "button"; un.onclick = () => pin(top, false); box.appendChild(un);
+    const un = el("button", "pin-un", tr("Bỏ ghim")); un.type = "button"; un.onclick = () => pin(top, false); box.appendChild(un);
   }
 }
 
@@ -565,18 +575,18 @@ function openMenu(it, anchor) {
   if (ok) {
     const row = el("div", "menu-reacts");
     const mineE = Object.keys(it.reactions || {}).find((e) => (it.reactions[e] || []).includes(S.user));
-    for (const e of REACTIONS) { const b = el("button", e === mineE ? "own" : "", e); b.type = "button"; b.setAttribute("aria-label", "Thả " + e); b.onclick = () => { closeMenu(); react(it, e); }; row.appendChild(b); }
+    for (const e of REACTIONS) { const b = el("button", e === mineE ? "own" : "", e); b.type = "button"; b.setAttribute("aria-label", tr("Thả ") + e); b.onclick = () => { closeMenu(); react(it, e); }; row.appendChild(b); }
     m.appendChild(row);
   }
   const item = (ic, label, fn, cls) => { const b = el("button", "menu-item" + (cls ? " " + cls : "")); b.type = "button"; b.setAttribute("role", "menuitem"); b.append(icon(ic), document.createTextNode(label)); b.onclick = () => { closeMenu(); fn(); }; m.appendChild(b); };
   if (ok) {
-    item("reply", "Trả lời", () => setReply(it));
-    item("fwd", "Chuyển tiếp", () => openForward(it));
-    item("pin", it.pinned ? "Bỏ ghim" : "Ghim tin nhắn", () => pin(it, !it.pinned));
-    if (it.type === "msg") item("copy", "Sao chép", () => { navigator.clipboard.writeText(it.text || "").then(() => toast("Đã sao chép."), () => toast("Không sao chép được.", "error")); });
-    if (it.mine && Date.now() / 1000 - it.ts < RECALL_WINDOW) item("undo", "Thu hồi", () => recall(it), "danger");
+    item("reply", tr("Trả lời"), () => setReply(it));
+    item("fwd", tr("Chuyển tiếp"), () => openForward(it));
+    item("pin", it.pinned ? tr("Bỏ ghim") : tr("Ghim tin nhắn"), () => pin(it, !it.pinned));
+    if (it.type === "msg") item("copy", tr("Sao chép"), () => { navigator.clipboard.writeText(it.text || "").then(() => toast(tr("Đã sao chép.")), () => toast(tr("Không sao chép được."), "error")); });
+    if (it.mine && Date.now() / 1000 - it.ts < RECALL_WINDOW) item("undo", tr("Thu hồi"), () => recall(it), "danger");
   }
-  item("trash", "Xoá ở phía tôi", () => hideItem(it), "danger");
+  item("trash", tr("Xoá ở phía tôi"), () => hideItem(it), "danger");
   m.classList.remove("hidden");
   const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
   let x = it.mine ? r.right - mw : r.left, y = r.bottom + 6;
@@ -596,7 +606,7 @@ async function react(it, e) {
 }
 async function pin(it, on) { try { await act("pin", { id: it.id, on }); } catch (err) { toast(vi(err.message), "error"); } }
 async function recall(it) {
-  if (!confirm("Thu hồi tin nhắn này với mọi người?")) return;
+  if (!confirm(tr("Thu hồi tin nhắn này với mọi người?"))) return;
   try { await act("recall", { id: it.id }); } catch (err) { toast(vi(err.message), "error"); }
 }
 /* Xoá ở phía tôi: chỉ ẩn trên máy này (lưu trong localStorage), người khác vẫn thấy. */
@@ -614,7 +624,7 @@ function setReply(it) {
   S.reply = it;
   $("replyBar").classList.toggle("hidden", !it);
   if (!it) return;
-  $("replyWho").textContent = "Trả lời " + (it.mine ? "chính bạn" : it.from);
+  $("replyWho").textContent = tr("Trả lời ") + (it.mine ? tr("chính bạn") : it.from);
   $("replySnip").textContent = snippet(it);
   $("text").focus();
 }
@@ -624,7 +634,7 @@ $("replyClose").onclick = () => setReply(null);
 function renderTyping() {
   const t = typers(S.active), box = $("typing");
   box.classList.toggle("hidden", !t.length);
-  if (t.length) box.textContent = (isMulti(S.active) ? (t.length > 2 ? t.slice(0, 2).join(", ") + " và " + (t.length - 2) + " người khác" : t.join(", ")) : t[0]) + " đang soạn tin…";
+  if (t.length) box.textContent = (isMulti(S.active) ? (t.length > 2 ? t.slice(0, 2).join(", ") + tr(" và ") + (t.length - 2) + tr(" người khác") : t.join(", ")) : t[0]) + tr(" đang soạn tin…");
 }
 function onTyping(d) {
   if (!d.user || d.user === S.user) return;
@@ -694,7 +704,7 @@ function markHits() {
 }
 function focusHit() {
   const { hits, idx, q } = S.search;
-  $("searchCount").textContent = q ? (hits.length ? idx + 1 + "/" + hits.length : "Không có kết quả") : "";
+  $("searchCount").textContent = q ? (hits.length ? idx + 1 + "/" + hits.length : tr("Không có kết quả")) : "";
   document.querySelectorAll(".row.hit-cur").forEach((r) => r.classList.remove("hit-cur"));
   if (idx < 0 || !hits.length) return;
   const r = S.nodes.get(hits[idx]); if (!r) return;
@@ -739,16 +749,16 @@ function renderFiles() {
   const all = S.active === "*";
   const pool = all ? [...S.convs.values()].flatMap((c) => c.items) : conv(S.active).items;   // chat chung: gom tệp của mọi cuộc trò chuyện
   const files = pool.filter((i) => i.type === "file" && visible(i) && !i.recalled).sort((a, b) => b.ts - a.ts);
-  $("filesTitle").textContent = all ? "Tất cả tệp đã chia sẻ" : "Tệp trong cuộc trò chuyện";
+  $("filesTitle").textContent = all ? tr("Tất cả tệp đã chia sẻ") : tr("Tệp trong cuộc trò chuyện");
   $("tempty").classList.toggle("hidden", files.length > 0);
-  $("tempty").textContent = "Chưa có tệp nào. Kéo thả file vào khung chat để gửi.";
+  $("tempty").textContent = tr("Chưa có tệp nào. Kéo thả file vào khung chat để gửi.");
   for (const f of files) {
-    const place = f.to === "*" ? "cả nhóm" : isGroup(f.to) ? "nhóm " + convName(f.to) : null;
+    const place = f.to === "*" ? tr("cả nhóm") : isGroup(f.to) ? tr("nhóm ") + convName(f.to) : null;
     const peer = place || (f.mine ? f.to : f.from);
     const li = el("li"), mid = el("div");
-    mid.append(el("div", "t-name", f.name), el("div", "t-sub", (f.mine ? "Bạn gửi " + peer : f.from + " gửi " + (place || "bạn")) + " · " + fmtSize(f.size) + (f.status === "failed" ? " · lỗi" : f.status === "queued" ? " · chờ gửi" : f.status === "active" ? " · đang truyền" : "")));
+    mid.append(el("div", "t-name", f.name), el("div", "t-sub", (f.mine ? tr("Bạn gửi ") + peer : f.from + tr(" gửi ") + (place || tr("bạn"))) + " · " + fmtSize(f.size) + (f.status === "failed" ? tr(" · lỗi") : f.status === "queued" ? tr(" · chờ gửi") : f.status === "active" ? tr(" · đang truyền") : "")));
     li.append(el("div", "ficon", ext(f.name)), mid);
-    if (f.status === "done" && !f.mine) { const a = el("a"); a.href = "/api/download/" + encodeURIComponent(f.name); a.download = f.name; a.title = "Tải về"; a.appendChild(icon("download")); li.appendChild(a); }
+    if (f.status === "done" && !f.mine) { const a = el("a"); a.href = "/api/download/" + encodeURIComponent(f.name); a.download = f.name; a.title = tr("Tải về"); a.appendChild(icon("download")); li.appendChild(a); }
     ul.appendChild(li);
   }
 }
@@ -760,16 +770,16 @@ $("panelBtn").onclick = () => setPanel(!S.panel);
 $("linkChip").onclick = () => setPanel(!S.panel);
 
 /* ───────────────────────── trạng thái kết nối ───────────────────────── */
-const STATUS_VI = { online: "Đã kết nối", connecting: "Đang kết nối…", reconnecting: "Đang kết nối lại…", offline: "Chưa kết nối" };
+const STATUS_VI = { online: tr("Đã kết nối"), connecting: tr("Đang kết nối…"), reconnecting: tr("Đang kết nối lại…"), offline: tr("Chưa kết nối") };
 function setStatus(s, reason) {
   S.status = s; S.online = s === "online";
   $("statusDot").className = "dot " + (S.online ? "on" : s === "offline" ? "off" : "mid");
   $("statusText").textContent = STATUS_VI[s] || s;
   $("chipDot").className = "dot " + (S.online ? "on" : s === "offline" ? "off" : "mid");
   if (!S.online) $("chipText").textContent = STATUS_VI[s] || s;
-  $("linkLine").textContent = S.online ? "Kết nối ổn định, đang mã hoá AES-256-GCM." : STATUS_VI[s] || s;
+  $("linkLine").textContent = S.online ? tr("Kết nối ổn định, đang mã hoá AES-256-GCM.") : STATUS_VI[s] || s;
   const b = $("banner");
-  if (s === "reconnecting" || s === "connecting") { b.textContent = "Mất kết nối" + (reason ? " (" + vi(reason) + ")" : "") + ". Đang thử kết nối lại, tin nhắn chưa gửi sẽ không được giữ."; b.classList.remove("hidden"); }
+  if (s === "reconnecting" || s === "connecting") { b.textContent = tr("Mất kết nối") + (reason ? " (" + vi(reason) + ")" : "") + tr(". Đang thử kết nối lại, tin nhắn chưa gửi sẽ không được giữ."); b.classList.remove("hidden"); }
   else b.classList.add("hidden");
   if (s === "offline") {
     S.user = null; showLogin();
@@ -799,7 +809,7 @@ function autosize() {
 async function sendText() {
   const t = $("text"), text = t.value.trim();
   if (!text || t.disabled) return;
-  if (text.length > MAX_TEXT) return toast("Tin nhắn dài tối đa " + MAX_TEXT + " ký tự.", "error");
+  if (text.length > MAX_TEXT) return toast(tr("Tin nhắn dài tối đa ") + MAX_TEXT + tr(" ký tự."), "error");
   const reply = S.reply;
   t.value = ""; autosize(); setReply(null); closeMention();
   try { await api("/api/send", { to: S.active, text, reply: reply ? reply.id : undefined }); }
@@ -839,13 +849,13 @@ addEventListener("keydown", (e) => {
 /* ───────────────────────── gửi file ───────────────────────── */
 function handleFiles(files) {
   files = [...files]; if (!files.length) return;
-  if (!S.online) return toast("Chưa kết nối tới server.", "error");
+  if (!S.online) return toast(tr("Chưa kết nối tới server."), "error");
   const to = S.active;
   files.forEach((f) => uploadFile(f, to));
 }
 function uploadFile(file, to) {
-  if (!file.size) return toast(file.name + ": file rỗng.", "error");
-  if (file.size > S.maxFile) return toast(file.name + ": vượt giới hạn " + fmtSize(S.maxFile) + " của server.", "error");
+  if (!file.size) return toast(file.name + tr(": file rỗng."), "error");
+  if (file.size > S.maxFile) return toast(file.name + tr(": vượt giới hạn ") + fmtSize(S.maxFile) + tr(" của server."), "error");
   const id = Math.random().toString(16).slice(2, 14);
   S.files.set(id, file);
   if (isImg(file.name)) S.blobs.set(id, URL.createObjectURL(file));
@@ -857,11 +867,11 @@ function uploadFile(file, to) {
   for (const [k, v] of Object.entries({ ...H, "X-To": encodeURIComponent(to), "X-Filename": encodeURIComponent(file.name), "X-File-Id": id })) xhr.setRequestHeader(k, v);
   xhr.upload.onprogress = (ev) => { if (ev.lengthComputable && it.phase === "upload" && it.status === "active") { it.done = ev.loaded; patch(it); } };
   const fail = (msg) => { if (it.status === "active") { it.status = "failed"; it.error = msg; it.xhr = null; patch(it); schedule("panel"); } };
-  xhr.onerror = () => fail("Mất kết nối tới ứng dụng khách.");
-  xhr.onabort = () => fail("Đã huỷ gửi.");
+  xhr.onerror = () => fail(tr("Mất kết nối tới ứng dụng khách."));
+  xhr.onabort = () => fail(tr("Đã huỷ gửi."));
   xhr.onload = () => {
     if (xhr.status === 200) return;
-    let msg = xhr.status === 413 ? "File quá lớn." : "Gửi file thất bại.";
+    let msg = xhr.status === 413 ? tr("File quá lớn.") : tr("Gửi file thất bại.");
     try { msg = JSON.parse(xhr.responseText).error || msg; } catch (_) { /* giữ nguyên */ }
     fail(msg);
   };
@@ -873,7 +883,7 @@ $("attach").onclick = () => $("file").click();
 $("file").onchange = (e) => { handleFiles(e.target.files); e.target.value = ""; };
 let depth = 0;
 const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
-addEventListener("dragenter", (e) => { if (!hasFiles(e) || $("app").classList.contains("hidden")) return; e.preventDefault(); depth++; $("dropSub").textContent = S.active === "*" ? "Gửi vào chat chung" : isGroup(S.active) ? "Gửi vào nhóm " + convName(S.active) : "Gửi tới " + S.active; $("dropHint").classList.remove("hidden"); });
+addEventListener("dragenter", (e) => { if (!hasFiles(e) || $("app").classList.contains("hidden")) return; e.preventDefault(); depth++; $("dropSub").textContent = S.active === "*" ? tr("Gửi vào chat chung") : isGroup(S.active) ? tr("Gửi vào nhóm ") + convName(S.active) : tr("Gửi tới ") + S.active; $("dropHint").classList.remove("hidden"); });
 addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("dropHint").classList.add("hidden"); } });
 addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
 addEventListener("drop", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; $("dropHint").classList.add("hidden"); if (!$("app").classList.contains("hidden")) handleFiles(e.dataTransfer.files); });
@@ -886,8 +896,8 @@ function targets() {
 }
 function openForward(it) {
   const d = $("picker"), list = $("pickerList");
-  d.querySelector("h3").textContent = "Chuyển tiếp tới…";
-  $("pickerSub").textContent = it.type === "file" ? "Tệp: " + it.name : "“" + snippet(it).slice(0, 80) + "”";
+  d.querySelector("h3").textContent = tr("Chuyển tiếp tới…");
+  $("pickerSub").textContent = it.type === "file" ? tr("Tệp: ") + it.name : "“" + snippet(it).slice(0, 80) + "”";
   list.replaceChildren();
   for (const k of targets()) {
     const b = el("button"); b.type = "button";
@@ -897,7 +907,7 @@ function openForward(it) {
       try {
         if (it.type === "file") await act("forward_file", { to: k, id: it.id });
         else await api("/api/send", { to: k, text: it.text, fwd: true });
-        toast("Đã chuyển tiếp tới " + convName(k) + ".");
+        toast(tr("Đã chuyển tiếp tới ") + convName(k) + ".");
       } catch (err) { toast(vi(err.message), "error"); }
     };
     list.appendChild(b);
@@ -910,12 +920,12 @@ const G = { mode: "create", gid: null, picked: new Set() };
 function openGroupDlg(gid) {
   G.mode = gid ? "info" : "create"; G.gid = gid || null; G.picked = new Set();
   const g = gid ? S.groups.get(gid) : null;
-  $("groupDlgTitle").textContent = g ? "Thông tin nhóm" : "Tạo nhóm";
+  $("groupDlgTitle").textContent = g ? tr("Thông tin nhóm") : tr("Tạo nhóm");
   $("groupName").value = g ? g.name : "";
   $("groupPick").value = "";
-  $("groupPickLabel").textContent = g ? "Thêm thành viên" : "Chọn thành viên";
+  $("groupPickLabel").textContent = g ? tr("Thêm thành viên") : tr("Chọn thành viên");
   $("groupLeave").classList.toggle("hidden", !g);
-  $("groupOk").textContent = g ? "Lưu" : "Tạo nhóm";
+  $("groupOk").textContent = g ? tr("Lưu") : tr("Tạo nhóm");
   renderGroupDlg();
   $("groupDlg").showModal();
   if (!g) $("groupName").focus();
@@ -924,14 +934,14 @@ function renderGroupDlg() {
   const g = G.gid ? S.groups.get(G.gid) : null, mem = $("groupMembers"), list = $("groupList");
   mem.classList.toggle("hidden", !g); mem.replaceChildren();
   if (g) {
-    mem.appendChild(el("div", "sect", g.members.length + " thành viên"));
+    mem.appendChild(el("div", "sect", g.members.length + tr(" thành viên")));
     for (const u of g.members) {
       const r = el("div", "member");
-      r.append(avatar(u, "sm", u === S.user || !!peerOf(u)), el("span", "m-name", u === S.user ? u + " (bạn)" : u));
-      if (u === g.owner) r.appendChild(el("span", "tag", "Trưởng nhóm"));
+      r.append(avatar(u, "sm", u === S.user || !!peerOf(u)), el("span", "m-name", u === S.user ? u + tr(" (bạn)") : u));
+      if (u === g.owner) r.appendChild(el("span", "tag", tr("Trưởng nhóm")));
       if (g.owner === S.user && u !== S.user) {
-        const x = el("button", "btn quiet danger", "Xoá"); x.type = "button";
-        x.onclick = async () => { if (!confirm("Xoá " + u + " khỏi nhóm?")) return; try { await act("group_edit", { gid: g.gid, remove: [u] }); } catch (err) { toast(vi(err.message), "error"); } };
+        const x = el("button", "btn quiet danger", tr("Xoá")); x.type = "button";
+        x.onclick = async () => { if (!confirm(tr("Xoá ") + u + tr(" khỏi nhóm?"))) return; try { await act("group_edit", { gid: g.gid, remove: [u] }); } catch (err) { toast(vi(err.message), "error"); } };
         r.appendChild(x);
       }
       mem.appendChild(r);
@@ -941,11 +951,11 @@ function renderGroupDlg() {
   const pool = Object.keys(S.known).filter((u) => !inG.has(u) && (!q || fold(u).includes(q)))
     .sort((a, b) => (!!peerOf(b) - !!peerOf(a)) || a.localeCompare(b));
   list.replaceChildren();
-  if (!pool.length) list.appendChild(el("p", "empty-note", q ? "Không tìm thấy người dùng này." : "Không còn ai để thêm."));
+  if (!pool.length) list.appendChild(el("p", "empty-note", q ? tr("Không tìm thấy người dùng này.") : tr("Không còn ai để thêm.")));
   for (const u of pool) {
     const lab = el("label", "check"), cb = el("input"); cb.type = "checkbox"; cb.checked = G.picked.has(u);
     cb.onchange = () => { cb.checked ? G.picked.add(u) : G.picked.delete(u); };
-    lab.append(cb, avatar(u, "sm", !!peerOf(u)), el("span", "", u), el("span", "m-sub", peerOf(u) ? "Đang online" : S.known[u] ? "Truy cập " + fmtAgo(S.known[u]) : ""));
+    lab.append(cb, avatar(u, "sm", !!peerOf(u)), el("span", "", u), el("span", "m-sub", peerOf(u) ? tr("Đang online") : S.known[u] ? tr("Truy cập ") + fmtAgo(S.known[u]) : ""));
     list.appendChild(lab);
   }
 }
@@ -957,8 +967,8 @@ $("groupOk").onclick = async () => {
   btn.disabled = true;
   try {
     if (G.mode === "create") {
-      if (!name) { toast("Hãy đặt tên nhóm.", "error"); return; }
-      if (!picked.length) { toast("Chọn ít nhất một thành viên.", "error"); return; }
+      if (!name) { toast(tr("Hãy đặt tên nhóm."), "error"); return; }
+      if (!picked.length) { toast(tr("Chọn ít nhất một thành viên."), "error"); return; }
       const { gid } = await act("group_create", { name, members: picked });
       $("groupDlg").close(); openConv(gid);
     } else {
@@ -972,16 +982,25 @@ $("groupOk").onclick = async () => {
   finally { btn.disabled = false; }
 };
 $("groupLeave").onclick = async () => {
-  const g = S.groups.get(G.gid); if (!g || !confirm("Rời nhóm “" + g.name + "”? Bạn sẽ không còn thấy tin nhắn của nhóm.")) return;
+  const g = S.groups.get(G.gid); if (!g || !confirm(tr("Rời nhóm “") + g.name + tr("”? Bạn sẽ không còn thấy tin nhắn của nhóm."))) return;
   try { await act("group_leave", { gid: g.gid }); $("groupDlg").close(); } catch (err) { toast(vi(err.message), "error"); }
 };
 $("newGroupBtn").onclick = () => openGroupDlg(null);
-$("infoBtn").onclick = () => { if (isGroup(S.active)) openGroupDlg(S.active); };
+$("infoBtn").onclick = () => { if (isGroup(S.active)) openGroupDlg(S.active); else if (S.active !== "*") openE2eDlg(S.active); };
+/* Hộp thoại bảo mật của cuộc trò chuyện riêng: đã mã hoá đầu cuối chưa + mã bảo mật để hai người so với nhau. */
+function openE2eDlg(k) {
+  const code = S.e2e.peers[k];
+  $("e2eWhat").textContent = code ? tr("Tin nhắn riêng giữa bạn và ") + k + tr(" được mã hoá đầu cuối: server chỉ chuyển và lưu bản mã, không đọc được nội dung.")
+    : k + tr(" chưa có khoá mã hoá đầu cuối (chưa đăng nhập bằng phiên bản mới). Tin nhắn vẫn được mã hoá trên đường truyền nhưng server đọc được.");
+  $("e2eCodeBox").classList.toggle("hidden", !code);
+  $("e2eCode").textContent = code || "";
+  $("e2eDlg").showModal();
+}
 function onGroupGone(gid) {
   const name = convName(gid);
   S.groups.delete(gid); S.convs.delete(gid); S.unread.delete(gid);
   if ($("groupDlg").open && G.gid === gid) $("groupDlg").close();
-  if (S.active === gid) { openConv("*", true); toast("Bạn không còn ở trong nhóm “" + name + "”."); }
+  if (S.active === gid) { openConv("*", true); toast(tr("Bạn không còn ở trong nhóm “") + name + "”."); }
   schedule("rail");
 }
 
@@ -1039,7 +1058,7 @@ function connectEvents() {
     if (f && !settled) {
       if (f.it.status === "failed" && f.it.error) return;
       const cancelled = f.it.cancelled;
-      Object.assign(f.it, { status: "failed", error: cancelled ? "Đã huỷ gửi." : d.text, xhr: null }); patch(f.it); schedule("panel");
+      Object.assign(f.it, { status: "failed", error: cancelled ? tr("Đã huỷ gửi.") : d.text, xhr: null }); patch(f.it); schedule("panel");
     } else toast(vi(d.text), "error");
   });
   on("patch", (d) => {
@@ -1050,7 +1069,7 @@ function connectEvents() {
     // trích dẫn tới tin vừa bị thu hồi cũng phải đổi theo
     if (d.recalled) for (const it of f.c.items) if (it.rq && it.rq.id === d.id) { it.rq = { ...it.rq, recalled: true, text: "" }; if (f.c.key === S.active) rebuild(it); }
     if (f.c.key === S.active) { if ("recalled" in d) rebuild(f.it); else patch(f.it); refreshReceipt(); renderPins(); }
-    if ("pinned" in d && d.pinned && d.by && d.by !== S.user && f.c.key === S.active) toast(d.by + " đã ghim một tin nhắn.");
+    if ("pinned" in d && d.pinned && d.by && d.by !== S.user && f.c.key === S.active) toast(d.by + tr(" đã ghim một tin nhắn."));
     schedule("rail"); schedule("panel");
   });
   on("typing", onTyping);
@@ -1063,11 +1082,12 @@ function connectEvents() {
   on("group", (d) => {
     const g = d.group, isNew = !S.groups.has(g.gid);
     S.groups.set(g.gid, g);
-    if (isNew && g.owner !== S.user && g.members.includes(S.user)) toast("Bạn đã được thêm vào nhóm “" + g.name + "”.");
+    if (isNew && g.owner !== S.user && g.members.includes(S.user)) toast(tr("Bạn đã được thêm vào nhóm “") + g.name + "”.");
     if ($("groupDlg").open && G.gid === g.gid) renderGroupDlg();
     schedule("rail"); schedule("head");
   });
   on("group_gone", (d) => onGroupGone(d.gid));
+  on("e2e", (d) => { S.e2e = d; schedule("head"); });
   on("notice", (d) => toast(vi(d.text), d.level === "error" ? "error" : ""));
   on("stats", (d) => showStats(d.stats));
   on("file_start", (d) => {
@@ -1082,10 +1102,10 @@ function connectEvents() {
   on("file_received", (d) => {
     const f = findItem(d.id); if (!f) return;
     Object.assign(f.it, { status: "done", done: d.size, name: d.name }); patch(f.it); schedule("panel"); schedule("rail");
-    if (f.c.key !== S.active || document.hidden) toast(d.from + " vừa gửi file " + d.name);
+    if (f.c.key !== S.active || document.hidden) toast(d.from + tr(" vừa gửi file ") + d.name);
   });
   es.onopen = () => { if (S.user) loadState(); };
-  es.onerror = () => { if (S.user && es.readyState === EventSource.CONNECTING) setStatus("reconnecting", "giao diện"); };
+  es.onerror = () => { if (S.user && es.readyState === EventSource.CONNECTING) setStatus("reconnecting", tr("giao diện")); };
 }
 async function loadState() {
   const s = await api("/api/state");
@@ -1093,6 +1113,7 @@ async function loadState() {
   if (s.user) onLogin(s.user);
   S.known = s.known || {}; S.groups = new Map((s.groups || []).map((g) => [g.gid, g]));
   S.seenMine = { ...(s.seen_mine || {}) }; S.seenOthers = s.seen_others || {};
+  S.e2e = s.e2e || { enabled: false, peers: {} };
   setStatus(s.status);
   if (s.user) { hydrate(s); showStats(s.stats); }
 }
@@ -1100,13 +1121,13 @@ async function loadState() {
 /* ───────────────────────── đăng nhập / đăng xuất ───────────────────────── */
 $("loginForm").onsubmit = async (e) => {
   e.preventDefault();
-  $("loginErr").textContent = ""; $("loginBtn").disabled = true; $("loginBtn").textContent = "Đang kết nối…";
+  $("loginErr").textContent = ""; $("loginBtn").disabled = true; $("loginBtn").textContent = tr("Đang kết nối…");
   try {
     const d = await api("/api/login", { server: $("server").value.trim(), user: $("user").value.trim(), pass: $("pass").value });
     $("pass").value = ""; onLogin(d.user);
     await loadState(); openConv("*", true);
   } catch (err) { $("loginErr").textContent = vi(err.message); }
-  $("loginBtn").disabled = false; $("loginBtn").textContent = "Đăng nhập";
+  $("loginBtn").disabled = false; $("loginBtn").textContent = tr("Đăng nhập");
 };
 $("logoutBtn").onclick = async () => {
   try { await api("/api/logout", {}); } catch (_) { /* vẫn thoát giao diện */ }
@@ -1116,11 +1137,11 @@ $("logoutBtn").onclick = async () => {
   $("text").value = ""; setReply(null); closeSearch(); showLogin();
 };
 $("discoverBtn").onclick = async () => {
-  const box = $("found"); box.textContent = "Đang tìm trong mạng LAN…";
+  const box = $("found"); box.textContent = tr("Đang tìm trong mạng LAN…");
   try {
     const { servers } = await api("/api/discover");
     box.replaceChildren();
-    if (!servers.length) box.textContent = "Không thấy server nào trong LAN.";
+    if (!servers.length) box.textContent = tr("Không thấy server nào trong LAN.");
     for (const s of servers) { const b = el("button", "", s.host + ":" + s.port); b.type = "button"; b.onclick = () => { $("server").value = s.host + ":" + s.port; }; box.appendChild(b); }
   } catch (err) { box.textContent = vi(err.message); }
 };
@@ -1148,6 +1169,11 @@ setInterval(() => { if (S.user) { schedule("rail"); schedule("head"); } }, 60000
 /* ───────────────────────── khởi động ───────────────────────── */
 function renderAll(stick) { renderRail(); renderHead(); renderLog(stick); renderFiles(); }
 (async function boot() {
+  translateStatic();
+  for (const b of document.querySelectorAll("[data-lang-toggle]")) {
+    b.textContent = LANG === "en" ? "VI" : "EN";
+    b.onclick = () => { setLang(LANG === "en" ? "vi" : "en"); location.reload(); };   // dựng lại mọi chuỗi động
+  }
   let t = null; try { t = localStorage.getItem("collabnet-theme"); } catch (_) { /* bỏ qua */ }
   applyTheme(t); setPanel(S.panel);
   const s = await api("/api/state");

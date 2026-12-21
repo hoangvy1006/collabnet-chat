@@ -24,7 +24,7 @@ from .core import FILE_ID_RE, AuthError
 log = logging.getLogger("collabnet.gateway")
 # Giao diện web nằm ở thư mục frontend/ ở gốc repo (backend/client/gateway.py -> ../../frontend).
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "frontend")
-STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css"}
+STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/i18n.js": "i18n.js", "/style.css": "style.css"}
 FONT_DIR = os.path.join(WEB_DIR, "fonts")
 FONTS = {f"/fonts/{n}" for n in os.listdir(FONT_DIR) if n.endswith(".woff2")} if os.path.isdir(FONT_DIR) else set()
 INLINE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
@@ -117,7 +117,7 @@ class Gateway:
         try:
             method, target, _ = line.decode("latin1").strip().split(" ", 2)
         except ValueError:
-            raise HttpError(400, "bad request line")
+            raise HttpError(400, "bad request line") from None
         headers, total = {}, 0
         while True:
             raw = await reader.readline()
@@ -146,7 +146,7 @@ class Gateway:
         try:
             n = int(headers.get("content-length", 0))
         except ValueError:
-            raise HttpError(400, "invalid Content-Length")
+            raise HttpError(400, "invalid Content-Length") from None
         if n < 0:
             raise HttpError(400, "invalid Content-Length")
         if n > 1 << 20:
@@ -154,7 +154,7 @@ class Gateway:
         try:
             return json.loads((await reader.readexactly(n)).decode() or "{}")
         except ValueError:
-            raise HttpError(400, "invalid JSON")
+            raise HttpError(400, "invalid JSON") from None
 
     # ------------------------------------------------------------ định tuyến
     async def _route(self, method, url, headers, reader, writer):
@@ -188,9 +188,9 @@ class Gateway:
                 host, _, port = str(d.get("server", self.default_server)).rpartition(":")
                 await core.login(host or "127.0.0.1", int(port), str(d.get("user", "")), str(d.get("pass", "")))
             except AuthError as exc:
-                raise HttpError(401, str(exc))
+                raise HttpError(401, str(exc)) from exc
             except (ConnectionError, OSError, asyncio.TimeoutError, ValueError) as exc:
-                raise HttpError(502, str(exc) or "cannot reach server")
+                raise HttpError(502, str(exc) or "cannot reach server") from exc
             return await self._send_json(writer, {"ok": True, "user": core.user})
         if method == "POST" and path == "/api/logout":
             await core.logout()
@@ -206,7 +206,7 @@ class Gateway:
                 mid = core.send_message(str(d.get("to", "*")), text, reply=d.get("reply") or None,
                                         fwd=bool(d.get("fwd")))
             except ConnectionError as exc:
-                raise HttpError(409, str(exc))
+                raise HttpError(409, str(exc)) from exc
             return await self._send_json(writer, {"ok": True, "id": mid})
         if method == "POST" and path == "/api/action":
             return await self._action(await self._read_json(reader, headers), writer)
@@ -246,7 +246,7 @@ class Gateway:
             else:
                 raise HttpError(400, "unknown action")
         except (ConnectionError, ValueError, asyncio.TimeoutError) as exc:
-            raise HttpError(409, str(exc) or "action failed")
+            raise HttpError(409, str(exc) or "action failed") from exc
         return await self._send_json(writer, out)
 
     async def _sse(self, writer):
@@ -290,7 +290,7 @@ class Gateway:
         try:
             size = int(headers.get("content-length", ""))
         except ValueError:
-            raise HttpError(400, "Content-Length required")
+            raise HttpError(400, "Content-Length required") from None
         if size < 0:
             raise HttpError(400, "invalid Content-Length")
         if size > MAX_UPLOAD:
@@ -315,5 +315,5 @@ class Gateway:
         try:
             fid = await self.core.send_file(to, name, size, body(), fid)
         except (ConnectionError, ValueError) as exc:
-            raise HttpError(409, str(exc))
+            raise HttpError(409, str(exc)) from exc
         await self._send_json(writer, {"ok": True, "id": fid})

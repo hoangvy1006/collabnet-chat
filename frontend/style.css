@@ -81,6 +81,10 @@ ul{list-style:none}
 @keyframes flow{from{transform:translateX(-120px)}to{transform:translateX(600px)}}
 @keyframes stall{0%{transform:translateX(-120px)}35%{transform:translateX(150px)}65%{transform:translateX(150px)}100%{transform:translateX(600px)}}
 .login-form{width:min(420px,100%);margin:auto;padding:40px 28px;display:flex;flex-direction:column;gap:16px}
+.langbtn{font-size:12px;font-weight:700;letter-spacing:.04em}
+.login-form{position:relative}
+.login-lang{position:absolute;top:16px;right:20px;padding:6px 10px;border-radius:10px;color:var(--ink2);border:1px solid var(--line)}
+.login-lang:hover{color:var(--ink)}
 .login-form h2{font-size:26px;font-weight:700;letter-spacing:-.015em;margin-bottom:4px}
 .field{display:flex;flex-direction:column;gap:6px}
 .field label{font-size:13.5px;font-weight:500;color:var(--ink2)}
@@ -224,6 +228,13 @@ input,textarea{background:transparent;border:0;outline:0}
 .picker{border:0;border-radius:20px;padding:22px;width:min(380px,92vw);background:var(--surface);color:var(--ink);box-shadow:0 24px 64px rgba(0,0,0,.35)}
 .picker::backdrop{background:rgba(5,20,25,.5)}
 .picker h3{font-size:18px;margin-bottom:4px}
+.dlg-note{font-size:14px;line-height:1.5;color:var(--ink2);margin:10px 0}
+.dlg-note.muted{font-size:13px;color:var(--ink3)}
+.safety{margin:14px 0;padding:14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.safety-label{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3)}
+.safety-code{font:600 19px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.06em;margin-top:6px;word-spacing:.35em}
+.text.undecryptable{display:flex;align-items:center;gap:6px;font-style:italic;color:var(--ink3)}
+.text.undecryptable .ic{width:15px;height:15px}
 .picker-list{display:flex;flex-direction:column;gap:2px;margin:14px 0 10px}
 .picker-list button{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:12px;text-align:left;font-weight:500}
 .picker-list button:hover{background:var(--sunk)}
