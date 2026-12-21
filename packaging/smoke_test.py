@@ -29,6 +29,20 @@ def call(port, path, body=None):
         return r.read()
 
 
+def stop(proc):
+    """Dừng một file chạy PyInstaller một-file, gồm cả tiến trình con của nó.
+
+    Trên Windows, bản một-file là tiến trình mồi + tiến trình con chạy chương trình thật; terminate() chỉ
+    dừng tiến trình mồi nên tiến trình con ở lại (giữ cổng và stdout). taskkill /T dừng cả cây.
+    """
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.terminate()
+
+
 def wait_for(fn, what, timeout=30):
     end = time.time() + timeout
     while time.time() < end:
@@ -71,7 +85,7 @@ def main():
         print("smoke test passed: server, two clients, web UI and an end-to-end encrypted message")
     finally:
         for p in procs:
-            p.terminate()
+            stop(p)
         for p in procs:
             try:
                 p.wait(10)
