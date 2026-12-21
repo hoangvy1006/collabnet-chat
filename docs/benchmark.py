@@ -12,7 +12,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend"))
-from tests.test_transport import Pair
+from tests.test_transport import Pair  # noqa: E402  (needs the sys.path entry above)
 
 
 async def run(cc, loss, size=2_000_000):

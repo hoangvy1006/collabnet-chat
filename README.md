@@ -6,18 +6,27 @@
 
 **English** · [Tiếng Việt](README.vi.md)
 
-An end-to-end encrypted LAN messenger with peer-to-peer file transfer, built on a **reliable transport protocol I wrote from scratch on top of UDP**: QUIC-style independent streams, ACK/SACK, loss recovery and CUBIC / BBR congestion control. No internet, no third-party servers, no frameworks: plain Python `asyncio` on the back end and vanilla JavaScript in the browser.
+A LAN messenger with end-to-end encrypted direct messages and peer-to-peer file transfer, built on a **reliable transport protocol I wrote from scratch on top of UDP**: QUIC-style independent streams, ACK/SACK, loss recovery and CUBIC / BBR congestion control. No internet, no third-party servers, no frameworks: plain Python `asyncio` on the back end and vanilla JavaScript in the browser.
 
-![CollabNet group chat with replies, reactions, a pinned message and read receipts](docs/screenshot-light.jpg)
+![CollabNet: public chat, an end-to-end encrypted direct message, its safety code, and the Vietnamese UI](docs/demo.gif)
+
+Try it with one command, which starts a server and three signed-in users (alice, bob, carol) and opens a browser tab for each:
+
+```bash
+pip install -r requirements.txt
+python demo.py            # add --lang vi for the Vietnamese UI
+```
 
 ## Highlights
 
-- **Custom transport over UDP.** Every chat message travels on its own stream, so a lost packet or a 500 MB file in flight never blocks other messages (no head-of-line blocking). Includes packet framing, selective ACKs, retransmission, flow control, keep-alives and two congestion controllers (CUBIC and BBR).
-- **Security by default.** X25519 key exchange → HKDF → AES-256-GCM on every datagram. Server and clients have Ed25519 identities; clients pin the server key on first use (TOFU) to detect man-in-the-middle attacks. Passwords are stored as salted PBKDF2 hashes.
+- **Custom transport over UDP.** Every chat message travels on its own stream, so a lost packet or a 500 MB file in flight never blocks other messages (no head-of-line blocking). Includes packet framing, selective ACKs, retransmission, flow control, keep-alives and two congestion controllers (CUBIC and BBR). Loss detection adapts to reordering: when an ACK shows a "lost" packet was only late, the transport widens its thresholds and undoes the congestion response (in the spirit of RACK).
+- **End-to-end encrypted direct messages.** Each user has a static X25519 key; a DM is sealed with AES-256-GCM under a key derived from both users' keys, so the server relays and stores only ciphertext. Peer keys are pinned on first use, a key change triggers a warning, and both people can compare a 30-digit safety code. [Details and limits below](#security-model).
+- **Encrypted transport.** X25519 key exchange → HKDF → AES-256-GCM on every datagram, with an Ed25519 server identity that clients pin on first use (TOFU) to detect man-in-the-middle attacks. Passwords are stored as salted PBKDF2 hashes.
 - **Peer-to-peer files.** File bytes go directly between clients over the same encrypted transport; the server only introduces peers and never sees file contents. SHA-256 is verified on arrival, and files for offline users wait in the sender's outbox.
 - **Messenger features** (inspired by Zalo, a popular Vietnamese chat app): replies with quotes, emoji reactions, unsend within 24 h, pinned messages, forwarding, typing indicators, delivered / seen receipts, "last seen" status, user-created groups with owner permissions, accent-insensitive message search, `@mentions`, and an image viewer.
-- **Zero-dependency web UI.** A small HTTP/1.1 server written directly on `asyncio` serves the UI, a JSON API and Server-Sent Events. Light and dark themes, works on mobile.
-- **Tested.** 70+ automated tests, including end-to-end scenarios over a simulated lossy link, run in CI on every push.
+- **Zero-dependency web UI.** A small HTTP/1.1 server written directly on `asyncio` serves the UI, a JSON API and Server-Sent Events. English and Vietnamese, light and dark themes, works on mobile.
+- **Durable history.** The server keeps chat history in SQLite (WAL mode) and replays to each user only what they are allowed to see; older JSON history is migrated on first start.
+- **Tested.** 67 automated tests (end-to-end scenarios over a simulated lossy link, transport, crypto, storage) plus ruff, mypy and coverage (about 82 % of lines), run in CI on every push.
 
 ## Architecture
 
@@ -46,14 +55,39 @@ Goodput for a 2 MB transfer on a simulated link with 20 ms RTT (`docs/benchmark.
 
 | Packet loss | CUBIC | BBR |
 |---|---|---|
-| 0 % | 40.8 Mbps | 37.5 Mbps |
-| 1 % | 5.2 Mbps | 21.0 Mbps |
-| 3 % | 2.4 Mbps | 16.0 Mbps |
-| 5 % | 1.5 Mbps | 13.4 Mbps |
+| 0 % | 39.5 Mbps | 36.6 Mbps |
+| 1 % | 4.6 Mbps | 18.5 Mbps |
+| 3 % | 2.2 Mbps | 18.8 Mbps |
+| 5 % | 1.3 Mbps | 17.7 Mbps |
 
 Numbers come from loopback on one Windows laptop, so treat them as relative, not absolute. Re-run with `python docs/benchmark.py` and redraw the chart with `python docs/benchmark.py --plot`.
 
-> **A bug worth mentioning.** BBR used to stall at ~0.5 Mbps on Windows. asyncio timers there fire up to ~15 ms late, but the pacer only credited 2 ms of lateness, so each timer tick released about one packet. BBR then measured that artificially low delivery rate as the bottleneck bandwidth and locked itself in. Pacing now credits up to one timer tick (`PACING_MAX_CREDIT`), and `test_pacing_with_coarse_timer` reproduces Windows-style timers on any OS so CI catches a regression.
+> **A bug worth mentioning.** BBR used to stall at ~0.5 Mbps on Windows. asyncio timers there fire up to ~15 ms late, but the pacer only credited 2 ms of lateness, so each timer tick released about one packet. BBR then measured that artificially low delivery rate as the bottleneck bandwidth and locked itself in. Pacing now credits up to one timer tick (`PACING_MAX_CREDIT`), and `test_pacing_with_coarse_timer` reproduces Windows-style timers on any OS so CI catches a regression. The full story: [The BBR that couldn't go faster than 77 KB/s](docs/blog/bbr-windows-pacing.md).
+
+### Server load
+
+`docs/loadtest.py` starts a server process and N clients that each post 2 public messages per second for 10 s. Every public message is fanned out to all other clients, and each client also sends one end-to-end encrypted DM per second. Latency is measured from send to receive:
+
+| Clients | Deliveries / s | Delivered | Public p50 / p95 | DM p50 / p95 | All logged in |
+|---:|---:|---:|---:|---:|---:|
+| 10 | 190 | 1,900 / 1,900 | 15 / 26 ms | 19 / 27 ms | 0.5 s |
+| 25 | 1,223 | 12,250 / 12,250 | 58 / 101 ms | 63 / 103 ms | 2.7 s |
+| 50 | 4,943 | 49,500 / 49,500 | 216 / 416 ms | 238 / 579 ms | 9.8 s |
+
+All clients run in one Python process on the same laptop as the server, so at 50 clients they compete with it for CPU; treat the numbers as a lower bound. Logins are slower at scale because each new account's password is hashed with PBKDF2 on the server.
+
+## Security model
+
+| | Protected from the network | Protected from the server |
+|---|---|---|
+| Direct messages (text, replies) | ✅ transport encryption | ✅ end-to-end encrypted |
+| Public and group chat | ✅ transport encryption | ❌ the server reads them to deliver to everyone |
+| Files | ✅ encrypted peer-to-peer | ✅ contents never touch the server (file names and sizes do) |
+| Metadata (who talks to whom, when) | ✅ | ❌ |
+
+How DM encryption works ([backend/common/e2e.py](backend/common/e2e.py)): each user has a long-term X25519 key stored only on their device. The sender derives a key with X25519 + HKDF from the two users' keys and seals the text with AES-256-GCM; the message id, sender and recipient are bound in as associated data, so the server cannot swap a ciphertext into another conversation. The server distributes public keys, and clients pin them on first use and warn when one changes. The safety code lets two people confirm in person that nobody substituted a key.
+
+Known limits, stated plainly: the key pair is static, so there is **no forward secrecy between messages** (unlike the Signal double ratchet); a user's history is readable only on the device that holds their key; and trust-on-first-use means the very first key exchange relies on the server unless the safety code is checked.
 
 ## Project structure
 
@@ -65,9 +99,11 @@ collabnet-chat/
 │   ├── common/              shared: UDP transport, congestion control, crypto, packet format, protocol
 │   └── tests/               end-to-end, transport, gateway and feature tests
 ├── frontend/                web UI: index.html, app.js, style.css (no framework, no build step)
-├── docs/                    diagrams, benchmark, Wireshark guide, screenshots
-├── .github/workflows/       CI
-└── requirements.txt         only dependency: cryptography
+├── docs/                    diagrams, benchmark, load test, blog post, Wireshark guide, screenshots
+├── demo.py                  one-command demo: server + three signed-in clients
+├── .github/workflows/       CI: ruff, mypy, tests with coverage on Python 3.10 and 3.12
+├── pyproject.toml           ruff / mypy / coverage settings
+└── requirements.txt         only runtime dependency: cryptography
 ```
 
 ## Getting started
@@ -86,7 +122,7 @@ python -m client.main --ui-port 8080 --server 127.0.0.1:9000 --open
 python -m client.main --ui-port 8081 --server 127.0.0.1:9000 --open
 ```
 
-Open `http://127.0.0.1:8080`, enter the server address (or click **Tìm trong LAN**, "find on LAN"), a username and a password. New usernames are registered automatically. To run across machines, use the server's LAN IP and allow port 9000 (TCP and UDP) through the firewall.
+Open `http://127.0.0.1:8080`, enter the server address (or click **Find on LAN**), a username and a password. New usernames are registered automatically. To run across machines, use the server's LAN IP and allow port 9000 (TCP and UDP) through the firewall.
 
 Useful options:
 
@@ -98,9 +134,9 @@ Useful options:
 | `--no-beacon` | Disable LAN discovery |
 | `python -m server.reset --dry-run` | Preview wiping accounts and history (`-y` to do it) |
 
-Runtime data (accounts, history, keys) lives in `backend/server_data/` and `backend/client_state_<port>/` and is git-ignored.
+Runtime data (accounts, the SQLite history, keys) lives in `backend/server_data/` and `backend/client_state_<port>/` and is git-ignored.
 
-> The user interface is in Vietnamese.
+The UI language button (EN / VI) in the sidebar switches between English and Vietnamese. Code comments are in Vietnamese.
 
 ## Running the tests
 
@@ -110,6 +146,15 @@ python -m unittest discover -s tests -t .
 ```
 
 `tests/test_transport.py` includes throughput tests over a simulated lossy link; on a busy machine they can be slow.
+
+Lint, type-check and coverage, as CI runs them:
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+mypy                                   # type-checks backend/common (transport, crypto, congestion control)
+cd backend && coverage run --rcfile=../pyproject.toml -m unittest discover -s tests -t . && coverage report --rcfile=../pyproject.toml
+```
 
 ## License
 
