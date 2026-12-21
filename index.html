@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CollabNet: a LAN messenger on a transport protocol built from scratch</title>
+<meta name="description" content="End-to-end encrypted direct messages, peer-to-peer files and a custom reliable transport over UDP with CUBIC and BBR. Open source, no cloud.">
+<meta property="og:title" content="CollabNet">
+<meta property="og:description" content="A LAN messenger on a reliable transport over UDP, written from scratch in Python.">
+<meta property="og:image" content="assets/demo.gif">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='5' width='20' height='5' rx='2.5' fill='%230A6C77'/%3E%3Crect x='2' y='13.5' width='28' height='5' rx='2.5' fill='%230A6C77'/%3E%3Crect x='2' y='22' width='14' height='5' rx='2.5' fill='%230A6C77'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=2">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="5" width="20" height="5" rx="2.5"/><rect x="2" y="13.5" width="28" height="5" rx="2.5"/><rect x="2" y="22" width="14" height="5" rx="2.5"/></svg>CollabNet</a>
+  <nav>
+    <a href="#features">Features</a>
+    <a href="#run">Run it</a>
+    <a href="#numbers">Numbers</a>
+    <a class="gh" href="https://github.com/hoangvy1006/collabnet-chat">GitHub</a>
+  </nav>
+</header>
+
+<main>
+<section class="hero">
+  <p class="eyebrow">Open source · Python asyncio · vanilla JS</p>
+  <h1>A LAN messenger on a transport protocol I wrote from scratch.</h1>
+  <p class="lede">Chat and send files across a local network with no internet and no cloud. Every message rides its own stream over a custom reliable UDP transport with CUBIC and BBR congestion control. Direct messages are end-to-end encrypted, so the server never sees what they say.</p>
+  <div class="cta">
+    <a class="btn" href="https://github.com/hoangvy1006/collabnet-chat/releases/latest">Download for Windows, macOS, Linux</a>
+    <a class="btn ghost" href="https://github.com/hoangvy1006/collabnet-chat">View the source</a>
+  </div>
+  <figure class="shot">
+    <img src="assets/demo.gif" width="960" height="600" alt="CollabNet: public chat, an end-to-end encrypted direct message, its safety code, and the Vietnamese interface">
+  </figure>
+</section>
+
+<section id="features" class="features">
+  <article>
+    <h2>Its own transport, not TCP</h2>
+    <p>Packet framing, selective ACKs, retransmission, flow control and keep-alives on top of UDP. Each message gets a stream, so a lost packet or a 500 MB transfer never holds up other messages. Loss detection adapts when packets merely arrive out of order, and undoes the slowdown.</p>
+  </article>
+  <article>
+    <h2>Encrypted in two layers</h2>
+    <p>Every datagram is sealed with AES-256-GCM after an X25519 handshake, with a pinned Ed25519 server key. On top of that, direct messages are end-to-end encrypted between users, with a safety code you can compare in person. <a href="https://github.com/hoangvy1006/collabnet-chat#security-model">What is and isn't protected</a>.</p>
+  </article>
+  <article>
+    <h2>Files go peer to peer</h2>
+    <p>The server only introduces the two clients; file bytes travel directly between them over the same encrypted transport and are checked with SHA-256. Files for someone offline wait in the sender's outbox.</p>
+  </article>
+  <article>
+    <h2>Everything a chat app needs</h2>
+    <p>Groups with owners, replies, reactions, unsend, pins, forwarding, typing and read receipts, @mentions, search that ignores Vietnamese accents, light and dark themes, and an English / Vietnamese interface.</p>
+  </article>
+</section>
+
+<section id="run" class="run">
+  <h2>Run it</h2>
+  <div class="ways">
+    <div class="way">
+      <h3>Download</h3>
+      <p>Grab the zip for your system from the <a href="https://github.com/hoangvy1006/collabnet-chat/releases/latest">latest release</a>. Start <code>collabnet-server</code> on one machine, then open <code>collabnet-client</code> on each user's machine. No Python needed.</p>
+    </div>
+    <div class="way">
+      <h3>Docker (server)</h3>
+<pre><code>docker run -d --name collabnet \
+  -p 9000:9000/tcp -p 9000:9000/udp \
+  -v collabnet-data:/data \
+  ghcr.io/hoangvy1006/collabnet-server</code></pre>
+    </div>
+    <div class="way">
+      <h3>From source</h3>
+<pre><code>git clone https://github.com/hoangvy1006/collabnet-chat
+cd collabnet-chat
+pip install -r requirements.txt
+python demo.py</code></pre>
+      <p class="small"><code>demo.py</code> starts a server and three signed-in users on one machine.</p>
+    </div>
+  </div>
+</section>
+
+<section id="numbers" class="numbers">
+  <h2>Measured, not claimed</h2>
+  <div class="split">
+    <figure>
+      <img src="assets/bench.png" alt="Goodput of CUBIC and BBR for a 2 MB transfer at 0, 1, 3 and 5 percent packet loss" loading="lazy">
+      <figcaption>2 MB over a simulated 20 ms RTT link. Loss-based CUBIC collapses as random loss grows; BBR keeps 17–19 Mbps.</figcaption>
+    </figure>
+    <div>
+      <table>
+        <caption>Server load: every public message fans out to all other clients</caption>
+        <thead><tr><th>Clients</th><th>Deliveries / s</th><th>Median latency</th></tr></thead>
+        <tbody>
+          <tr><td>10</td><td>190</td><td>15 ms</td></tr>
+          <tr><td>25</td><td>1,223</td><td>58 ms</td></tr>
+          <tr><td>50</td><td>4,943</td><td>216 ms</td></tr>
+        </tbody>
+      </table>
+      <p class="small">All clients share one laptop with the server, so these are lower bounds. Every message was delivered in every run.</p>
+      <div class="story">
+        <h3>The BBR that couldn't go faster than 77 KB/s</h3>
+        <p>On Windows, BBR crawled at half a megabit. Timers fire 15.6 ms late there, the pacer forgave only 2 ms, and BBR faithfully learned the stall as the network's real speed. How it was found, fixed and pinned down by a test that fakes Windows timers on Linux.</p>
+        <a href="https://github.com/hoangvy1006/collabnet-chat/blob/main/docs/blog/bbr-windows-pacing.md">Read the write-up →</a>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Built by <a href="https://github.com/hoangvy1006">hoangvy1006</a> · MIT license · <a href="https://github.com/hoangvy1006/collabnet-chat/blob/main/README.vi.md">Tiếng Việt</a></p>
+</footer>
+</body>
+</html>
