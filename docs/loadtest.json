@@ -1,0 +1,48 @@
+{
+  "python": "3.14.6",
+  "platform": "win32",
+  "results": [
+    {
+      "clients": 10,
+      "rate_per_client": 2,
+      "seconds": 10,
+      "login_s": 0.53,
+      "deliveries_expected": 1900,
+      "deliveries": 1900,
+      "delivered_per_s": 190,
+      "public_p50_ms": 15.3,
+      "public_p95_ms": 26.3,
+      "public_p99_ms": 30.1,
+      "dm_p50_ms": 19.2,
+      "dm_p95_ms": 27.1
+    },
+    {
+      "clients": 25,
+      "rate_per_client": 2,
+      "seconds": 10,
+      "login_s": 2.68,
+      "deliveries_expected": 12250,
+      "deliveries": 12250,
+      "delivered_per_s": 1223,
+      "public_p50_ms": 58.5,
+      "public_p95_ms": 100.8,
+      "public_p99_ms": 106.9,
+      "dm_p50_ms": 63.2,
+      "dm_p95_ms": 103.2
+    },
+    {
+      "clients": 50,
+      "rate_per_client": 2,
+      "seconds": 10,
+      "login_s": 9.8,
+      "deliveries_expected": 49500,
+      "deliveries": 49500,
+      "delivered_per_s": 4943,
+      "public_p50_ms": 215.7,
+      "public_p95_ms": 416.1,
+      "public_p99_ms": 652.8,
+      "dm_p50_ms": 238.5,
+      "dm_p95_ms": 578.9
+    }
+  ]
+}

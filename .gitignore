@@ -7,3 +7,9 @@ __pycache__/
 
 # Cache do công cụ graphify sinh ra
 graphify-out/
+
+# Kết quả đo coverage / cache công cụ
+.coverage
+coverage.txt
+.mypy_cache/
+.ruff_cache/

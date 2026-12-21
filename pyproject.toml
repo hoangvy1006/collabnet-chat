@@ -1,0 +1,33 @@
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["graphify-out"]
+
+[tool.ruff.lint]
+# pyflakes + pycodestyle errors + import order + bugbear + pyupgrade
+select = ["F", "E", "W", "I", "B", "UP"]
+ignore = [
+    "E501",   # long lines are allowed when they read better (formatter is not enforced)
+    "E731",   # small lambdas assigned to names are used on purpose
+    "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["E702", "E701"]   # compact one-line assertions in tests
+
+[tool.mypy]
+python_version = "3.10"
+files = ["backend/common"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+
+[tool.coverage.run]
+# chạy từ thư mục backend/ (như trong CI)
+source = ["common", "server", "client"]
+omit = ["*/tests/*"]
+
+[tool.coverage.report]
+skip_empty = true
+precision = 1

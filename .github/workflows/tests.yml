@@ -6,6 +6,22 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install tools
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Ruff
+        run: ruff check --output-format=github .
+      - name: Mypy (backend/common)
+        run: mypy
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -20,7 +36,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Run test suite
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run test suite with coverage
         working-directory: backend
-        run: python -m unittest discover -s tests -t . -v
+        run: |
+          coverage run --rcfile=../pyproject.toml -m unittest discover -s tests -t . -v
+          coverage report --rcfile=../pyproject.toml | tee coverage.txt
+          echo '### Coverage (Python ${{ matrix.python-version }})' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 25 coverage.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
