@@ -1,0 +1,38 @@
+CollabNet - quick start / huong dan nhanh
+==========================================
+
+ENGLISH
+
+1. Pick one machine on the LAN as the server and run:
+       collabnet-server            (Windows: double-click collabnet-server.exe)
+   It listens on port 9000 (TCP and UDP). Allow that port through the firewall.
+   Data (accounts, history, the server key) is stored in ./server_data next to where you run it.
+
+2. On every user's machine run collabnet-client (double-click works). A browser tab opens at
+   http://127.0.0.1:8080. Click "Find on LAN" or type the server address (e.g. 192.168.1.10:9000),
+   pick a username and password. New usernames are registered automatically.
+
+3. Options: collabnet-server --help, collabnet-client --help.
+
+First launch warnings: the files are not code-signed.
+   Windows SmartScreen: "More info" -> "Run anyway".
+   macOS: run   xattr -d com.apple.quarantine collabnet-server collabnet-client   once.
+
+TIENG VIET
+
+1. Chon mot may trong mang LAN lam server va chay:
+       collabnet-server            (Windows: nhap dup collabnet-server.exe)
+   Server nghe o cong 9000 (TCP va UDP); hay mo cong nay tren tuong lua.
+   Du lieu (tai khoan, lich su, khoa server) nam trong thu muc ./server_data.
+
+2. Tren may cua moi nguoi dung, chay collabnet-client (nhap dup cung duoc). Trinh duyet se mo
+   http://127.0.0.1:8080. Bam "Tim trong LAN" hoac nhap dia chi server (vd 192.168.1.10:9000),
+   chon ten va mat khau; ten chua co se duoc tu dang ky.
+
+3. Xem them tuy chon: collabnet-server --help, collabnet-client --help.
+
+Canh bao lan dau: file chua duoc ky so.
+   Windows SmartScreen: "More info" -> "Run anyway".
+   macOS: chay   xattr -d com.apple.quarantine collabnet-server collabnet-client   mot lan.
+
+Source code / ma nguon: https://github.com/hoangvy1006/collabnet-chat

@@ -13,3 +13,7 @@ graphify-out/
 coverage.txt
 .mypy_cache/
 .ruff_cache/
+
+# Bản đóng gói PyInstaller
+build/
+dist/

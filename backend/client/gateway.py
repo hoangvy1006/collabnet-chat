@@ -14,6 +14,7 @@ import json
 import logging
 import mimetypes
 import os
+import sys
 import urllib.parse
 
 from common.discovery import discover
@@ -22,8 +23,14 @@ from common.protocol import MAX_TEXT, safe_filename
 from .core import FILE_ID_RE, AuthError
 
 log = logging.getLogger("collabnet.gateway")
-# Giao diện web nằm ở thư mục frontend/ ở gốc repo (backend/client/gateway.py -> ../../frontend).
-WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "frontend")
+# Giao diện web nằm ở thư mục frontend/ ở gốc repo (backend/client/gateway.py -> ../../frontend). Bản đóng gói
+# PyInstaller giải nén nó vào sys._MEIPASS/frontend; COLLABNET_WEB_DIR cho phép chỉ định nơi khác.
+if os.environ.get("COLLABNET_WEB_DIR"):
+    WEB_DIR = os.environ["COLLABNET_WEB_DIR"]
+elif getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    WEB_DIR = os.path.join(sys._MEIPASS, "frontend")
+else:
+    WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "frontend")
 STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/i18n.js": "i18n.js", "/style.css": "style.css"}
 FONT_DIR = os.path.join(WEB_DIR, "fonts")
 FONTS = {f"/fonts/{n}" for n in os.listdir(FONT_DIR) if n.endswith(".woff2")} if os.path.isdir(FONT_DIR) else set()
