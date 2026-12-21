@@ -1,101 +1,132 @@
-"""Lịch sử hội thoại phía server: người dùng đăng xuất / tắt máy rồi vào lại vẫn còn các đoạn chat cũ.
+"""Lịch sử hội thoại phía server, lưu trong SQLite (`history.db`).
 
 Server là nguồn lưu trữ duy nhất cho tin nhắn (client chỉ giữ bản trong RAM của phiên hiện tại): mỗi tin
-đã định tuyến — kể cả tin gửi khi người nhận đang offline — được ghi vào `history.json` và gửi lại ngay
-sau khi xác thực. File vẫn đi P2P; server chỉ lưu thẻ mô tả (tên, kích thước, SHA-256), không lưu byte.
+đã định tuyến — kể cả tin gửi khi người nhận đang offline — được ghi lại và gửi lại ngay sau khi xác thực.
+File vẫn đi P2P; server chỉ lưu thẻ mô tả (tên, kích thước, SHA-256), không lưu byte.
 
-Ghi đĩa được gom lại (debounce 1 giây) nên một đợt chat nhanh không tạo ra hàng loạt lần ghi, và luôn ghi
-nguyên tử (`atomic_write_json`) để mất điện giữa chừng không làm hỏng file.
+Mỗi tin là một dòng: vài cột để lọc / sắp xếp (người gửi, nơi nhận, giờ, đã ghim) + toàn bộ bản ghi dạng
+JSON. Sửa một tin (cảm xúc, thu hồi, ghim) chỉ ghi lại đúng dòng đó, khác với bản cũ phải ghi lại cả file
+JSON. WAL + `synchronous=NORMAL`: mỗi lần ghi là một giao dịch nhỏ, mất điện không làm hỏng cơ sở dữ liệu.
+
+Lần đầu chạy, nếu còn `history.json` của phiên bản cũ thì tự chuyển sang rồi đổi tên file cũ thành
+`history.json.migrated`.
 """
 import json
 import logging
-
-from common.fsutil import atomic_write_json
+import os
+import sqlite3
 
 log = logging.getLogger("collabnet.history")
 
-MAX_RECORDS = 4000               # tổng số tin giữ lại trên đĩa (cũ nhất bị bỏ khi vượt)
 MAX_REPLAY = 300                 # số tin tối đa gửi lại cho một người khi đăng nhập
 MAX_REPLAY_BYTES = 512 * 1024    # chặn payload HISTORY quá lớn (một thông điệp JSON tối đa 1 MB)
+DB_NAME = "history.db"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS messages (
+    seq    INTEGER PRIMARY KEY AUTOINCREMENT,   -- thứ tự server nhận tin
+    id     TEXT NOT NULL UNIQUE,
+    ts     REAL NOT NULL,
+    frm    TEXT NOT NULL,
+    dest   TEXT NOT NULL,                       -- "*", "#nhóm" hoặc tên người nhận
+    pinned INTEGER NOT NULL DEFAULT 0,
+    data   TEXT NOT NULL                        -- toàn bộ bản ghi (JSON)
+);
+CREATE INDEX IF NOT EXISTS messages_dest ON messages(dest, seq);
+CREATE INDEX IF NOT EXISTS messages_frm ON messages(frm, seq);
+CREATE INDEX IF NOT EXISTS messages_pinned ON messages(pinned) WHERE pinned = 1;
+"""
 
 
 class HistoryStore:
-    """Kho lịch sử tin nhắn: nạp một lần khi server khởi động, thêm dần khi có tin mới, ghi đĩa có debounce."""
+    """Kho lịch sử tin nhắn trên SQLite. `get` trả về một bản sao: sửa xong thì gọi `update(rec)` để lưu."""
 
-    def __init__(self, path, loop):
-        self.path, self.loop = path, loop
-        self.records: list[dict] = []
-        self.by_id: dict[str, dict] = {}       # id -> bản ghi (trả lời, thả cảm xúc, thu hồi, ghim tra theo id)
-        self._save_handle = None
-        self._load()
-        self.by_id = {str(r["id"]): r for r in self.records}
+    def __init__(self, data_dir):
+        self.path = os.path.join(data_dir, DB_NAME)
+        self.db = sqlite3.connect(self.path, isolation_level=None)   # autocommit: mỗi câu lệnh là một giao dịch
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.executescript(_SCHEMA)
+        self._migrate_json(os.path.join(data_dir, "history.json"))
 
-    def _load(self):
+    def _migrate_json(self, path):
+        if not os.path.exists(path):
+            return
         try:
-            with open(self.path, encoding="utf-8") as fh:
+            with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, ValueError):
-            return                        # chưa có file (lần chạy đầu) hoặc file hỏng: bắt đầu với lịch sử rỗng
-        if isinstance(data, list):
-            self.records = [r for r in data
-                            if isinstance(r, dict) and r.get("id") and r.get("from") and r.get("to")]
+            data = []
+        recs = [r for r in data if isinstance(r, dict) and r.get("id") and r.get("from") and r.get("to")] \
+            if isinstance(data, list) else []
+        self.db.execute("BEGIN")
+        try:
+            for rec in recs:
+                self._insert(rec, ignore=True)
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        os.replace(path, path + ".migrated")
+        log.info("migrated %d messages from %s into %s", len(recs), path, self.path)
+
+    @staticmethod
+    def _row(rec):
+        try:
+            ts = float(rec.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        return (str(rec["id"]), ts, str(rec["from"]), str(rec["to"]), 1 if rec.get("pinned") else 0,
+                json.dumps(rec, ensure_ascii=False))
+
+    def _insert(self, rec, ignore=False):
+        verb = "INSERT OR IGNORE" if ignore else "INSERT"
+        self.db.execute(f"{verb} INTO messages (id, ts, frm, dest, pinned, data) VALUES (?, ?, ?, ?, ?, ?)",
+                        self._row(rec))
 
     def add(self, rec: dict):
-        """Ghi một tin đã định tuyến xong; việc ghi đĩa diễn ra sau (gom nhiều tin vào một lần ghi)."""
-        self.records.append(rec)
-        self.by_id[str(rec["id"])] = rec
-        if len(self.records) > MAX_RECORDS:
-            for old in self.records[:len(self.records) - MAX_RECORDS]:
-                self.by_id.pop(str(old["id"]), None)
-            del self.records[:len(self.records) - MAX_RECORDS]
-        self.touch()
+        """Ghi một tin đã định tuyến xong."""
+        self._insert(rec)
 
     def get(self, rid) -> dict | None:
-        return self.by_id.get(str(rid))
+        row = self.db.execute("SELECT data FROM messages WHERE id = ?", (str(rid),)).fetchone()
+        return json.loads(row[0]) if row else None
 
-    def touch(self):
-        """Bản ghi vừa bị sửa tại chỗ (cảm xúc, thu hồi, ghim): hẹn một lần ghi đĩa."""
-        if self._save_handle is None:
-            self._save_handle = self.loop.call_later(1.0, self.save)
+    def update(self, rec: dict):
+        """Lưu lại một bản ghi vừa sửa (cảm xúc, thu hồi, ghim)."""
+        _, ts, _, _, pinned, data = self._row(rec)
+        self.db.execute("UPDATE messages SET pinned = ?, data = ? WHERE id = ?", (pinned, data, str(rec["id"])))
+
+    def pinned(self) -> list[dict]:
+        """Mọi tin đang được ghim (server lọc tiếp theo cuộc trò chuyện)."""
+        return [json.loads(r[0]) for r in self.db.execute("SELECT data FROM messages WHERE pinned = 1")]
+
+    def count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
 
     def for_user(self, user: str, since: float = 0.0, groups: set | None = None) -> list[dict]:
-        """Tin chung, tin `user` đã gửi và tin gửi riêng cho `user` — cũ nhất trước, giới hạn số lượng/dung lượng.
+        """Tin chung, tin nhóm của `user`, tin `user` đã gửi và tin gửi riêng cho `user` — cũ nhất trước.
 
         `since` là thời điểm tài khoản được tạo: tin CHUNG cũ hơn mốc đó không được trả lại, để tài khoản mới
         đăng ký không nhận được hội thoại chung đã diễn ra trước khi nó tồn tại. Tin riêng không cần lọc vì
-        chúng chỉ có thể phát sinh sau khi tài khoản đã tồn tại.
+        chúng chỉ có thể phát sinh sau khi tài khoản đã tồn tại. Giới hạn cả số tin lẫn dung lượng.
         """
+        groups = sorted(groups or ())
+        marks = ",".join("?" * len(groups))
+        # Tin nhóm chỉ trả lại khi `user` còn là thành viên (kể cả tin chính họ gửi trước khi rời nhóm).
+        where = "(dest = '*' AND ts >= ?) OR (dest != '*' AND dest NOT LIKE '#%' AND (frm = ? OR dest = ?))"
+        if groups:
+            where += f" OR dest IN ({marks})"
+        rows = self.db.execute(f"SELECT data FROM messages WHERE {where} ORDER BY seq DESC LIMIT ?",
+                               (since or 0.0, user, user, *groups, MAX_REPLAY))
         picked, total = [], 0
-        for rec in reversed(self.records):
-            if rec.get("to") == "*":
-                if since:
-                    try:
-                        if float(rec.get("ts") or 0) < since:
-                            continue
-                    except (TypeError, ValueError):
-                        continue                          # mốc giờ hỏng: bỏ qua cho an toàn
-            elif str(rec.get("to", "")).startswith("#"):
-                if rec.get("to") not in groups:
-                    continue
-            elif rec.get("from") != user and rec.get("to") != user:
-                continue
-            total += len(rec.get("text") or "") + len(rec.get("name") or "") + 128
-            total += sum(len(u) + 6 for us in (rec.get("reactions") or {}).values() for u in us)
-            total += len((rec.get("rq") or {}).get("text") or "")
-            if picked and (total > MAX_REPLAY_BYTES or len(picked) >= MAX_REPLAY):
+        for (data,) in rows:
+            total += len(data) + 32
+            if picked and total > MAX_REPLAY_BYTES:
                 break
-            picked.append(rec)
+            picked.append(json.loads(data))
         picked.reverse()
         return picked
 
-    def save(self):
-        if self._save_handle is not None:
-            self._save_handle.cancel()
-            self._save_handle = None
-        try:
-            atomic_write_json(self.path, self.records)
-        except OSError:
-            log.exception("cannot write chat history to %s", self.path)
-
     def close(self):
-        self.save()
+        self.db.close()

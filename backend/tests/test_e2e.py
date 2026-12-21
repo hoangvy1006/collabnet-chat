@@ -34,8 +34,11 @@ class Collector:
         return await asyncio.wait_for(go(), timeout)
 
 
-class E2E(unittest.IsolatedAsyncioTestCase):
-    """Bộ khung kiểm thử end-to-end dùng chung: dựng server + client trong thư mục tạm."""
+class E2EBase(unittest.IsolatedAsyncioTestCase):
+    """Bộ khung kiểm thử end-to-end dùng chung: dựng server + client trong thư mục tạm (không có test nào).
+
+    Các module test khác kế thừa lớp này thay vì `E2E` để không chạy lại các kịch bản của `E2E`.
+    """
 
     loss, delay, cc = 0.0, 0.0, "cubic"
 
@@ -57,6 +60,10 @@ class E2E(unittest.IsolatedAsyncioTestCase):
         col = Collector(c)
         await c.login("127.0.0.1", host_port or self.server.port, name, pw)
         return c, col
+
+
+class E2E(E2EBase):
+    """Các kịch bản end-to-end cơ bản (E2ELossy chạy lại chúng trên đường truyền mất gói)."""
 
     async def test_full_scenario(self):
         alice, ca = await self.client("alice")

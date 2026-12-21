@@ -5,6 +5,7 @@
 - `MarkStore`   : một bảng JSON nhỏ ghi đĩa có debounce, dùng cho
                   seen.json      {user: {conv: ts}}   (mốc đọc tới đâu trong từng cuộc trò chuyện)
                   last_seen.json {user: ts}           (lần cuối online, để hiện "Truy cập 5 phút trước")
+- `KeyStore`    : e2e_keys.json {user: khoá công khai X25519 (hex)} cho tin nhắn riêng mã hoá đầu cuối.
 
 Khoá cuộc trò chuyện (`conv`) luôn được viết theo góc nhìn của người dùng sở hữu mốc: "*" là chat chung,
 "#..." là nhóm, còn tên người dùng là cuộc trò chuyện riêng với người đó.
@@ -157,5 +158,22 @@ class LastSeen(_JsonFile):
         self.touch()
 
 
+class KeyStore(_JsonFile):
+    """Khoá công khai E2E mới nhất mà mỗi người dùng công bố khi đăng nhập (server không giữ khoá riêng nào)."""
+
+    def __init__(self, path, loop):
+        super().__init__(path, loop, {})
+
+    def set(self, user, pub) -> bool:
+        if self.data.get(user) == pub:
+            return False
+        self.data[user] = pub
+        self.touch()
+        return True
+
+
+DATA_FILES = ("groups.json", "seen.json", "last_seen.json", "e2e_keys.json")
+
+
 def data_paths(data_dir):
-    return {name: os.path.join(data_dir, name) for name in ("groups.json", "seen.json", "last_seen.json")}
+    return {name: os.path.join(data_dir, name) for name in DATA_FILES}

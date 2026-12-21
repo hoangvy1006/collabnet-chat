@@ -13,11 +13,12 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common.discovery import Beacon, discover
 from common.transport import Connection, Endpoint, SentPacket
+
 from tests import test_e2e as _e2e
 from tests.test_e2e import chunked
 
 
-class ReviewFixTests(_e2e.E2E):
+class ReviewFixTests(_e2e.E2EBase):
     # Không chạy lại các test kế thừa từ E2E (đã chạy trong test_e2e.py).
     test_full_scenario = test_auth_errors = test_auto_reconnect = test_relogin_kicks_old_session = None
 

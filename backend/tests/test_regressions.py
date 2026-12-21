@@ -24,6 +24,7 @@ from common.congestion import Bbr, RateSample
 from common.fsutil import atomic_write_json, atomic_write_text
 from common.protocol import ProtocolError, pack, safe_filename
 from server.server import Server, UserStore
+
 from tests.test_gateway import X, http
 from tests.test_transport import Pair
 

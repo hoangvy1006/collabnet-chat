@@ -26,9 +26,11 @@ import argparse
 import json
 import os
 import socket
+import sqlite3
 
 # Các file thuộc về tài khoản người dùng; xoá đi là server quay về trạng thái như lần chạy đầu.
-TARGETS = ("users.json", "first_seen.json", "history.json", "groups.json", "seen.json", "last_seen.json")
+TARGETS = ("users.json", "first_seen.json", "history.db", "history.db-wal", "history.db-shm", "history.json",
+           "history.json.migrated", "groups.json", "seen.json", "last_seen.json", "e2e_keys.json")
 IDENTITY = "server_identity.key"
 DEFAULT_UI_PORTS = "8080-8099"      # dải cổng UI mặc định của client (client thứ n dùng 8080, 8081, 8082, ...)
 MAX_SCAN = 256                       # trần số cổng quét trong một lần chạy
@@ -46,9 +48,18 @@ def _load_json(path):
 def _counts(data_dir):
     """Số tài khoản và số tin nhắn đang lưu, để in ra trước khi xoá."""
     users = _load_json(os.path.join(data_dir, "users.json"))
-    history = _load_json(os.path.join(data_dir, "history.json"))
-    return (len(users) if isinstance(users, dict) else 0,
-            len(history) if isinstance(history, list) else 0)
+    n_messages = 0
+    db = os.path.join(data_dir, "history.db")
+    if os.path.exists(db):
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            try:
+                n_messages = con.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            n_messages = 0
+    return len(users) if isinstance(users, dict) else 0, n_messages
 
 
 def _port_busy(port, host="0.0.0.0", kind=socket.SOCK_DGRAM):

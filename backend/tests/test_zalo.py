@@ -8,10 +8,10 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tests.test_e2e import E2E, chunked
+from tests.test_e2e import E2EBase, chunked
 
 
-class ZaloFeatureTests(E2E):
+class ZaloFeatureTests(E2EBase):
 
     async def test_reply_react_recall_pin(self):
         alice, ca = await self.client("alice")

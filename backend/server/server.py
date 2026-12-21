@@ -8,7 +8,7 @@ sau đó mọi trao đổi đi trên một socket UDP duy nhất:
   2. Theo dõi presence: ai đang online, IP/port và cổng + khoá P2P nào, phát danh sách PEERS khi có thay đổi.
   3. Định tuyến tin nhắn (broadcast "*" hoặc riêng tư), mỗi tin một stream nên không bị chặn bởi file lớn.
      Tin riêng gửi khi người nhận đang offline vẫn được lưu và trả lại lúc họ đăng nhập.
-  4. Lưu lịch sử hội thoại (history.json) và gửi lại cho client ngay sau khi đăng nhập: đăng xuất / tắt máy
+  4. Lưu lịch sử hội thoại (SQLite, history.db) và gửi lại cho client ngay sau khi đăng nhập: đăng xuất / tắt máy
      rồi vào lại vẫn còn tin chung, tin riêng, và thẻ file đã gửi trong lúc họ vắng mặt.
 Chuyển file KHÔNG đi qua server: byte đi P2P (chat chung = một kết nối trực tiếp tới từng người đang online).
 Server chỉ lưu thẻ FILE_LOG (tên, kích thước, SHA-256) để người offline thấy file khi đăng nhập lại.
@@ -23,13 +23,22 @@ import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import crypto
+from common import crypto, e2e
 from common.discovery import Beacon
-from common.protocol import (MAX_TEXT, PROTO_VERSION, TCP_HELLO_TIMEOUT, USERNAME_RE, MsgBuffer, ProtocolError,
-                             pack, safe_filename)
+from common.protocol import (
+    MAX_TEXT,
+    PROTO_VERSION,
+    TCP_HELLO_TIMEOUT,
+    USERNAME_RE,
+    MsgBuffer,
+    ProtocolError,
+    pack,
+    safe_filename,
+)
 from common.transport import Endpoint
+
 from server.history import HistoryStore
-from server.social import GroupStore, LastSeen, MarkStore, clean_group_name, data_paths, is_group
+from server.social import GroupStore, KeyStore, LastSeen, MarkStore, clean_group_name, data_paths, is_group
 from server.users import UserStore
 
 log = logging.getLogger("collabnet.server")
@@ -75,11 +84,12 @@ class Server:
         os.makedirs(data_dir, exist_ok=True)
         self.loop, self.max_file = loop, max_file_mb * 1024 * 1024
         self.store = UserStore(os.path.join(data_dir, "users.json"))
-        self.history = HistoryStore(os.path.join(data_dir, "history.json"), loop)
+        self.history = HistoryStore(data_dir)
         paths = data_paths(data_dir)
         self.groups = GroupStore(paths["groups.json"], loop)
         self.seen = MarkStore(paths["seen.json"], loop)
         self.last_seen = LastSeen(paths["last_seen.json"], loop)
+        self.keys = KeyStore(paths["e2e_keys.json"], loop)
         identity = crypto.load_or_create_identity(os.path.join(data_dir, "server_identity.key"))
         self.fingerprint = crypto.fingerprint(crypto.public_bytes(identity))
         self.ep = Endpoint(loop, (host, port), identity=identity, cc=cc, sim_loss=sim_loss, sim_delay=sim_delay)
@@ -97,7 +107,7 @@ class Server:
         if self.beacon:
             self.beacon.close()
         self.history.close()
-        for store in (self.groups, self.seen, self.last_seen):
+        for store in (self.groups, self.seen, self.last_seen, self.keys):
             store.close()
         self.ep.close()
 
@@ -196,7 +206,7 @@ class Server:
         return {u: self.last_seen.data.get(u, 0) for u in names}
 
     def _peers_msg(self):
-        return {"t": "PEERS", "peers": self._peers(), "known": self._known()}
+        return {"t": "PEERS", "peers": self._peers(), "known": self._known(), "keys": self.keys.data}
 
     def _broadcast_peers(self):
         msg = self._peers_msg()
@@ -335,9 +345,11 @@ class Server:
         s.p2p_port = p2p_port if 0 < p2p_port < 65536 else 0
         s.p2p_fp = fp if self._valid_fp(fp) else ""
         self.by_user[user] = s
+        if e2e.valid_pub(m.get("e2e_pub")):
+            self.keys.set(user, m["e2e_pub"])     # khoá công khai E2E; khoá đổi thì client của người khác cảnh báo
         log.info("user %s logged in from %s:%d (%s)", user, *s.addr, why)
         self._send_ctrl(s, {"t": "AUTH_OK", "user": user, "peers": self._peers(), "msg": why,
-                            "max_file": self.max_file})
+                            "max_file": self.max_file, "keys": self.keys.data})
         # Nhóm và mốc "đã xem" đi TRƯỚC lịch sử: client cần biết tên nhóm / ai đã xem khi dựng lại hội thoại.
         self._send_ctrl(s, {"t": "GROUPS", "groups": self.groups.of_user(user)})
         self._send_ctrl(s, self._seen_for(user))
@@ -400,6 +412,13 @@ class Server:
             out["rq"] = rq                                # trả lời (trích dẫn) một tin trong cùng cuộc trò chuyện
         if hdr.get("fwd"):
             out["fwd"] = True                             # tin được chuyển tiếp
+        blob = hdr.get("e2e")
+        if blob is not None:
+            # Tin riêng mã hoá đầu cuối: server chỉ kiểm tra hình thức, lưu và chuyển nguyên bản mã.
+            if to == "*" or is_group(to) or not e2e.valid_blob(blob):
+                self._send_ctrl(s, {"t": "ERR", "ref": mid, "msg": "invalid end-to-end encrypted message"})
+                return
+            out["text"], out["e2e"] = "", blob
         if to == "*":
             targets = [d for u, d in self.by_user.items() if u != s.user]
         elif is_group(to):
@@ -469,8 +488,11 @@ class Server:
             text = str(rec.get("name") or "")
         else:
             text = str(rec.get("text") or "")
-        return {"id": rec["id"], "from": rec.get("from"), "text": text[:160], "kind": rec.get("kind") or "msg",
-                "recalled": bool(rec.get("recalled"))}
+        q = {"id": rec["id"], "from": rec.get("from"), "text": text[:160], "kind": rec.get("kind") or "msg",
+             "recalled": bool(rec.get("recalled"))}
+        if rec.get("e2e") and not rec.get("recalled"):
+            q["e2e"] = rec["e2e"]                         # server không đọc được: client tự giải đoạn trích
+        return q
 
     def _target(self, s, m):
         """Bản ghi mà REACT / RECALL / PIN nhắm tới, sau khi kiểm tra quyền xem. None (kèm ERR) nếu không hợp lệ."""
@@ -496,7 +518,7 @@ class Server:
         rec["reactions"] = {e: us for e, us in reactions.items() if us}
         if not rec["reactions"]:
             del rec["reactions"]
-        self.history.touch()
+        self.history.update(rec)
         out = {"t": "REACT", "id": rec["id"], "reactions": rec.get("reactions") or {}}
         self._fanout(rec["to"], rec["from"], lambda u: out)
 
@@ -513,9 +535,9 @@ class Server:
         if rec.get("recalled"):
             return
         rec.update(recalled=True, text="")
-        for k in ("reactions", "pinned", "rq"):
+        for k in ("reactions", "pinned", "rq", "e2e"):
             rec.pop(k, None)
-        self.history.touch()
+        self.history.update(rec)
         out = {"t": "RECALL", "id": rec["id"]}
         self._fanout(rec["to"], rec["from"], lambda u: out)
 
@@ -536,8 +558,8 @@ class Server:
                 return
             rec["pinned"] = {"by": s.user, "ts": time.time()}
             changed.append(rec)
-            pinned = sorted((r for r in self.history.records if r.get("pinned") and self._same_conv(r, rec)),
-                            key=lambda r: r["pinned"].get("ts", 0))
+            pinned = sorted([r for r in self.history.pinned() if r["id"] != rec["id"] and self._same_conv(r, rec)]
+                            + [rec], key=lambda r: r["pinned"].get("ts", 0))
             for old in pinned[:max(0, len(pinned) - MAX_PINS)]:
                 old.pop("pinned", None)
                 changed.append(old)
@@ -545,7 +567,8 @@ class Server:
             changed.append(rec)
         if not changed:
             return
-        self.history.touch()
+        for r in changed:
+            self.history.update(r)
         for r in changed:
             out = {"t": "PIN", "id": r["id"], "pinned": r.get("pinned"), "by": s.user}
             self._fanout(r["to"], r["from"], lambda u, out=out: out)
@@ -576,7 +599,7 @@ class Server:
         try:
             ts = min(float(m.get("ts")), time.time())
         except (TypeError, ValueError):
-            raise ProtocolError("invalid seen timestamp")
+            raise ProtocolError("invalid seen timestamp") from None
         if not self.seen.mark(s.user, conv, ts):
             return
         self._fanout(conv, s.user, lambda u: {"t": "SEEN", "user": s.user, "conv": self._view(conv, s.user, u),
@@ -602,12 +625,12 @@ class Server:
         rec = {"id": uuid.uuid4().hex[:12], "from": actor, "to": gid, "text": "", "kind": "sys", "sys": kind,
                "ts": time.time(), **args}
         self.history.add(rec)
-        for u, d in self._audience(gid, actor):
+        for _u, d in self._audience(gid, actor):
             self._deliver(d, {"t": "MSG", **rec})
 
     def _push_group(self, gid):
         g = self.groups.public(gid)
-        for u, d in self._audience(gid, None):
+        for _u, d in self._audience(gid, None):
             self._send_ctrl(d, {"t": "GROUP", "group": g})
 
     def _gone(self, gid, user):

@@ -7,10 +7,10 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tests.test_e2e import E2E, chunked
+from tests.test_e2e import E2EBase, chunked
 
 
-class FeatureTests(E2E):
+class FeatureTests(E2EBase):
     """Kiểm thử những tính năng người dùng thấy được, chạy trên bộ khung E2E."""
 
     async def test_message_status_and_history(self):

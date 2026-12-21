@@ -15,9 +15,18 @@ import socket
 import time
 import uuid
 
-from common import crypto
+from common import crypto, e2e
 from common.fsutil import atomic_write_json
-from common.protocol import MAX_TEXT, PROTO_VERSION, TCP_HELLO_TIMEOUT, MsgBuffer, ProtocolError, pack, safe_filename
+from common.protocol import (
+    MAX_TEXT,
+    PROTO_VERSION,
+    TCP_HELLO_TIMEOUT,
+    USERNAME_RE,
+    MsgBuffer,
+    ProtocolError,
+    pack,
+    safe_filename,
+)
 from common.transport import Endpoint
 
 log = logging.getLogger("collabnet.client")
@@ -61,6 +70,11 @@ class ClientCore:
         self.groups: dict[str, dict] = {}       # gid -> {"gid","name","owner","members"}
         self.seen_mine: dict[str, float] = {}   # conv -> mốc mình đã đọc tới (khôi phục số tin chưa đọc)
         self.seen_others: dict[str, dict] = {}  # conv -> {user: ts} người khác đã xem tới đâu
+        # --- mã hoá đầu cuối cho tin nhắn riêng (xem common/e2e.py)
+        self.e2e_priv = None                     # khoá riêng X25519 của người dùng đang đăng nhập (trên máy này)
+        self.e2e_pub = ""
+        self.peer_keys: dict[str, str] = {}      # user -> khoá công khai hiện tại (server phát)
+        self.key_pins: dict[str, list] = {}      # user -> mọi khoá từng thấy (TOFU; giải được tin cũ sau khi đổi khoá)
         # --- P2P: mỗi client vừa là người nhận kết nối trực tiếp từ client khác (file không đi qua server)
         self._p2p_ep = None                      # Endpoint UDP nhận kết nối P2P
         self.p2p_fp = ""                         # fingerprint khoá Ed25519 của client này (công bố qua server)
@@ -72,6 +86,7 @@ class ClientCore:
         self._midx: dict[str, dict] = {}        # id tin nhắn -> mục lịch sử (trạng thái gửi)
         self._fidx: dict[str, dict] = {}        # id file -> mục file (tiến độ / trạng thái)
         self.max_file = None                    # giới hạn dung lượng file của server (byte), biết khi đăng nhập
+        self._e2e_user = None
         self.subscribers: set[asyncio.Queue] = set()
         self.rx: dict[int, dict] = {}
         self.aborted: set[str] = set()
@@ -109,7 +124,7 @@ class ClientCore:
         return {"status": self.status, "user": self.user, "peers": self.peers, "history": self.history[-300:],
                 "files": self.files[-100:], "stats": self.conn.stats() if self.conn else None, "cc": self.cc,
                 "max_file": self.max_file, "known": self.known, "groups": list(self.groups.values()),
-                "seen_mine": self.seen_mine, "seen_others": self.seen_others}
+                "seen_mine": self.seen_mine, "seen_others": self.seen_others, "e2e": self.e2e_state()}
 
     def _remember(self, item, index, store):
         """Giữ lịch sử trong RAM có giới hạn (tin nhắn / lượt truyền file) để UI dựng lại sau khi tải lại trang."""
@@ -175,8 +190,9 @@ class ClientCore:
         sid = self._ctrl_sid = conn.open_stream(0)
         # Công bố cổng + khoá P2P: client khác dùng thông tin này để kết nối trực tiếp (server chỉ chuyển tiếp).
         p2p_port = self._p2p_endpoint().addr[1]
+        self._load_e2e(user)
         conn.send(sid, pack({"t": "AUTH", "user": user, "pass": password,
-                             "p2p_port": p2p_port, "p2p_fp": self.p2p_fp}))
+                             "p2p_port": p2p_port, "p2p_fp": self.p2p_fp, "e2e_pub": self.e2e_pub}))
         try:
             res = await asyncio.wait_for(self._auth_fut, 8)
         except BaseException:
@@ -186,6 +202,7 @@ class ClientCore:
             raise
         self.user, self.peers, self.status = res["user"], res["peers"], "online"
         self.max_file = res.get("max_file")
+        self._update_keys(res.get("keys"))        # trước lịch sử: cần khoá của người khác để giải tin cũ
         if self._pending_history is not None:     # HISTORY có thể tới ngay sau AUTH_OK, trước khi biết tên mình
             items, self._pending_history = self._pending_history, None
             self._restore_history(items)
@@ -219,13 +236,13 @@ class ClientCore:
             try:
                 ack = await asyncio.wait_for(exchange(), TCP_HELLO_TIMEOUT)
             except asyncio.TimeoutError:
-                raise ConnectionError("TCP handshake timeout: server did not acknowledge")
+                raise ConnectionError("TCP handshake timeout: server did not acknowledge") from None
             except EOFError:
-                raise ConnectionError("TCP handshake: server closed the connection before ACK")
+                raise ConnectionError("TCP handshake: server closed the connection before ACK") from None
             except ProtocolError as exc:
-                raise ConnectionError(f"TCP handshake: bad reply ({exc})")
+                raise ConnectionError(f"TCP handshake: bad reply ({exc})") from exc
             except OSError as exc:              # gồm cả ConnectionRefusedError / ConnectionResetError
-                raise ConnectionError(f"cannot reach server over TCP {addr[0]}:{addr[1]}: {exc.strerror or exc}")
+                raise ConnectionError(f"cannot reach server over TCP {addr[0]}:{addr[1]}: {exc.strerror or exc}") from exc
             if ack.get("t") != "HELLO_ACK":
                 raise ConnectionError(f"TCP handshake rejected: {ack.get('msg', ack.get('t'))}")
             try:
@@ -518,6 +535,7 @@ class ClientCore:
             self.peers = m["peers"]
             if isinstance(m.get("known"), dict):
                 self.known = m["known"]
+            self._update_keys(m.get("keys"))
             self._sync_p2p_cache()
             self.emit("peers", peers=self.peers, known=self.known)
             self._schedule_flush()                 # người vừa online: đẩy file P2P còn nằm trong outbox
@@ -596,6 +614,7 @@ class ClientCore:
         item = {"id": m.get("id"), "from": m.get("from"), "to": m.get("to"), "text": m.get("text", ""),
                 "ts": m.get("ts", time.time()), "mine": m.get("from") == self.user, "status": "sent",
                 **self._extras(m)}
+        self._decrypt_item(item, m)
         self._remember(item, self._midx, self.history)
         self.emit("msg", **item)
 
@@ -631,6 +650,7 @@ class ClientCore:
             ts = time.time()
         item = {"id": mid, "from": str(frm), "to": str(to), "text": str(rec.get("text") or "")[:MAX_TEXT],
                 "ts": ts, "mine": str(frm) == self.user, "status": "sent", **self._extras(rec)}
+        self._decrypt_item(item, rec)
         self._remember(item, self._midx, self.history)
         restored.append(item)
 
@@ -754,7 +774,7 @@ class ClientCore:
             await asyncio.wait_for(fut, 8)
         except asyncio.TimeoutError:
             self._waiters.pop(meta["id"], None)
-            raise ConnectionError("server did not accept the file")
+            raise ConnectionError("server did not accept the file") from None
 
     async def _p2p_push(self, user, meta, item=None):
         """Đẩy một file đã nằm trên đĩa sang `user` bằng kết nối P2P."""
@@ -835,7 +855,7 @@ class ClientCore:
         try:
             size = int(hdr["size"])
         except (KeyError, TypeError, ValueError):
-            raise ProtocolError("invalid file header")
+            raise ProtocolError("invalid file header") from None
         if size < 0:
             raise ProtocolError("invalid file size")
         path = self._unique_path(hdr.get("name", "file"))
@@ -914,6 +934,10 @@ class ClientCore:
         mid = uuid.uuid4().hex[:12]
         sid = conn.open_stream(0)
         msg = {"t": "MSG", "id": mid, "to": to, "text": text}
+        peer_key = self.peer_keys.get(to) if not fans_out(to) else None
+        if peer_key and self.e2e_priv is not None:
+            # Tin riêng: chỉ gửi bản mã, server không đọc được nội dung.
+            msg["text"], msg["e2e"] = "", e2e.seal(self.e2e_priv, peer_key, mid, self.user, to, text)
         if reply:
             msg["reply"] = str(reply)[:64]
         if fwd:
@@ -923,6 +947,8 @@ class ClientCore:
                 "status": "pending"}
         if fwd:
             item["fwd"] = True
+        if "e2e" in msg:
+            item["e2e"] = True
         src = self._midx.get(reply) or self._fidx.get(reply) if reply else None
         if src is not None:                       # hiện trích dẫn ngay; server gửi bản chuẩn khi tải lại lịch sử
             is_file = reply in self._fidx
@@ -931,6 +957,87 @@ class ClientCore:
         self._remember(item, self._midx, self.history)
         self.emit("msg", **item)
         return mid
+
+    # ------------------------------------------------------------ mã hoá đầu cuối
+    def _e2e_dir(self):
+        return os.path.join(self.state_dir, "e2e")
+
+    def _load_e2e(self, user):
+        """Khoá E2E và danh sách khoá đã ghim là của từng người dùng (một máy có thể đăng nhập nhiều tài khoản)."""
+        if self.e2e_priv is not None and self._e2e_user == user:
+            return
+        self.e2e_priv, self.e2e_pub, self._e2e_user = None, "", user
+        self.peer_keys, self.key_pins = {}, {}
+        if not USERNAME_RE.match(user or ""):
+            return                                # tên không hợp lệ: server sẽ từ chối đăng nhập
+        try:
+            self.e2e_priv = e2e.load_or_create_key(os.path.join(self._e2e_dir(), user + ".key"))
+            self.e2e_pub = e2e.public_hex(self.e2e_priv)
+        except (OSError, ValueError) as exc:
+            log.warning("end-to-end key unavailable, direct messages will not be end-to-end encrypted: %s", exc)
+            return
+        try:
+            with open(os.path.join(self._e2e_dir(), user + ".pins.json"), encoding="utf-8") as fh:
+                pins = json.load(fh)
+            self.key_pins = {str(u): [k for k in v if e2e.valid_pub(k)] for u, v in pins.items() if isinstance(v, list)}
+        except (OSError, ValueError, AttributeError):
+            self.key_pins = {}
+
+    def _update_keys(self, keys):
+        """Khoá công khai do server phát. Khoá mới của một người đã quen -> cảnh báo (có thể bị tráo khoá)."""
+        if not isinstance(keys, dict) or self.e2e_priv is None:
+            return
+        changed, dirty = [], False
+        for user, pub in keys.items():
+            if user == self.user or not e2e.valid_pub(pub):
+                continue
+            self.peer_keys[user] = pub
+            pins = self.key_pins.setdefault(user, [])
+            if pub not in pins:
+                if pins:
+                    changed.append(user)
+                pins.append(pub)
+                dirty = True
+        if dirty:
+            try:
+                atomic_write_json(os.path.join(self._e2e_dir(), self._e2e_user + ".pins.json"), self.key_pins)
+            except OSError as exc:
+                log.warning("could not save pinned end-to-end keys: %s", exc)
+        for user in changed:
+            self.emit("notice", level="warn", text=f"End-to-end key of {user} changed")
+        self.emit("e2e", **self.e2e_state())
+
+    def e2e_state(self):
+        """Cho UI: ai có khoá E2E và mã bảo mật của từng cặp (để hai người đối chiếu bằng mắt)."""
+        if not self.e2e_pub:
+            return {"enabled": False, "peers": {}}
+        return {"enabled": True,
+                "peers": {u: e2e.safety_code(self.e2e_pub, k) for u, k in self.peer_keys.items()}}
+
+    def _open(self, blob, mid, frm, to):
+        sender_keys = set(self.key_pins.get(frm, []))
+        return e2e.open_blob(self.e2e_priv, blob, mid, frm, to, self.user, sender_keys)
+
+    def _decrypt_item(self, item, src):
+        """Giải bản mã của tin riêng (và của đoạn trích nếu là tin trả lời) ngay khi nhận, trước khi tới UI."""
+        blob = src.get("e2e")
+        if blob is not None and not item.get("recalled"):
+            item["e2e"] = True
+            try:
+                item["text"] = self._open(blob, str(item["id"]), item["from"], item["to"])[:MAX_TEXT]
+            except (e2e.E2EError, TypeError, AttributeError):
+                item["text"], item["e2e_error"] = "", True
+        rq = item.get("rq")
+        if isinstance(rq, dict) and rq.get("e2e") is not None:
+            rq = item["rq"] = dict(rq)
+            qblob = rq.pop("e2e")
+            others = {item["from"], item["to"]} - {rq.get("from")}
+            rq["text"] = ""
+            if len(others) == 1:
+                try:
+                    rq["text"] = self._open(qblob, str(rq.get("id")), str(rq.get("from")), others.pop())[:160]
+                except (e2e.E2EError, TypeError, AttributeError):
+                    pass
 
     def _ctrl_send(self, obj):
         self._require()
@@ -953,7 +1060,7 @@ class ClientCore:
         try:
             ts = float(ts)
         except (TypeError, ValueError):
-            raise ValueError("invalid timestamp")
+            raise ValueError("invalid timestamp") from None
         if ts <= float(self.seen_mine.get(conv) or 0):
             return
         self.seen_mine[conv] = ts
