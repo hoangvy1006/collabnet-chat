@@ -4,7 +4,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ["site/**", "docs/demo.gif", "docs/bench.png", ".github/workflows/pages.yml"]
+    paths: ["site/**", "docs/demo.gif", "docs/bench.png", "docs/social-preview.png", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +19,7 @@ jobs:
         run: |
           mkdir -p public/assets public/fonts
           cp site/* public/
-          cp docs/demo.gif docs/bench.png public/assets/
+          cp docs/demo.gif docs/bench.png docs/social-preview.png public/assets/
           cp frontend/fonts/*.woff2 frontend/fonts/OFL-LICENSE.txt public/fonts/
           touch public/.nojekyll
       - uses: peaceiris/actions-gh-pages@v4
