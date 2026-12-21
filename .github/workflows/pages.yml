@@ -1,0 +1,32 @@
+name: pages
+
+# Trang giới thiệu (site/) được lắp cùng ảnh từ docs/ và font của giao diện, rồi đẩy lên nhánh gh-pages.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "docs/demo.gif", "docs/bench.png", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Assemble the site
+        run: |
+          mkdir -p public/assets public/fonts
+          cp site/* public/
+          cp docs/demo.gif docs/bench.png public/assets/
+          cp frontend/fonts/*.woff2 frontend/fonts/OFL-LICENSE.txt public/fonts/
+          touch public/.nojekyll
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public
+          publish_branch: gh-pages
+          user_name: hoangvy1006
+          user_email: hvy14888@gmail.com
+          commit_message: "Trang giới thiệu"

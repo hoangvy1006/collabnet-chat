@@ -46,3 +46,20 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -n 25 coverage.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the server image
+        run: docker build -t collabnet-server:ci .
+      - name: Start it and wait for the server to listen
+        run: |
+          docker run -d --name collabnet -p 9000:9000/tcp -p 9000:9000/udp collabnet-server:ci
+          for i in $(seq 1 30); do
+            if docker logs collabnet 2>&1 | grep -q "listening on TCP+UDP"; then docker logs collabnet; exit 0; fi
+            sleep 1
+          done
+          docker logs collabnet; exit 1
+

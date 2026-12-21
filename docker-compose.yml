@@ -1,0 +1,18 @@
+# docker compose up -d   ->  server CollabNet ở cổng 9000 (TCP + UDP), dữ liệu trong volume collabnet-data.
+services:
+  server:
+    image: ghcr.io/hoangvy1006/collabnet-server:latest
+    build: .
+    restart: unless-stopped
+    ports:
+      - "9000:9000/tcp"
+      - "9000:9000/udp"
+    volumes:
+      - collabnet-data:/data
+    # Trên Linux, dùng mạng của máy chủ để client tìm thấy server bằng nút "Find on LAN":
+    # bỏ "ports" ở trên, bật hai dòng dưới.
+    # network_mode: host
+    # command: []
+
+volumes:
+  collabnet-data:

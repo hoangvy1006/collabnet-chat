@@ -1,0 +1,121 @@
+name: release
+
+# Đẩy tag v* (vd: git tag v1.0.0 && git push origin v1.0.0) để:
+#  1. đóng gói server + client thành file chạy độc lập cho Windows, Linux, macOS và chạy smoke test trên từng bản,
+#  2. build image Docker của server (amd64 + arm64) và đẩy lên ghcr.io,
+#  3. tạo GitHub Release kèm các file đóng gói.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            suffix: windows-x64
+            ext: .exe
+          - os: ubuntu-latest
+            suffix: linux-x64
+            ext: ""
+          - os: macos-latest
+            suffix: macos-arm64
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt pyinstaller
+      - name: Build executables
+        run: python packaging/build.py
+      - name: Smoke test the executables
+        run: python packaging/smoke_test.py dist/collabnet-server${{ matrix.ext }} dist/collabnet-client${{ matrix.ext }}
+      - name: Package
+        shell: bash
+        run: |
+          name=collabnet-${{ github.ref_name }}-${{ matrix.suffix }}
+          mkdir "$name"
+          cp dist/collabnet-server${{ matrix.ext }} dist/collabnet-client${{ matrix.ext }} LICENSE "$name"/
+          cp packaging/QUICKSTART.txt "$name"/
+          if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$name.zip" "$name" > /dev/null; else zip -qr "$name.zip" "$name"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.suffix }}
+          path: collabnet-*.zip
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/collabnet-server
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=CollabNet server
+            org.opencontainers.image.description=Server for CollabNet, a LAN messenger on a custom UDP transport
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    needs: [binaries, docker]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: collabnet-*.zip
+          generate_release_notes: true
+          body: |
+            ## Download
+
+            | System | File |
+            |---|---|
+            | Windows 10/11 (x64) | `collabnet-${{ github.ref_name }}-windows-x64.zip` |
+            | Linux (x64) | `collabnet-${{ github.ref_name }}-linux-x64.zip` |
+            | macOS (Apple silicon) | `collabnet-${{ github.ref_name }}-macos-arm64.zip` |
+
+            Each zip holds `collabnet-server` and `collabnet-client`; no Python needed. Run the server on one machine,
+            then open the client on each user's machine. See `QUICKSTART.txt` inside the zip.
+
+            Server as a container:
+
+            ```bash
+            docker run -d --name collabnet -p 9000:9000/tcp -p 9000:9000/udp -v collabnet-data:/data ghcr.io/${{ github.repository_owner }}/collabnet-server:latest
+            ```
